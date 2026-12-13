@@ -13,7 +13,7 @@
 use crate::cr::CR;
 use crate::poly::{self, IPoly};
 use num_bigint::BigInt;
-use num_integer::{Integer, Roots};
+use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
