@@ -182,3 +182,19 @@ fn parsing() {
     let z: Real = "22/7".parse().unwrap();
     assert!(z > Real::pi());
 }
+
+#[test]
+fn formatting_flags_and_total_order() {
+    let pi = Real::pi();
+    assert_eq!(format!("{pi:10.3}"), "     3.142");
+    assert_eq!(format!("{pi:<10.3}|"), "3.142     |");
+    assert_eq!(format!("{pi:+.2}"), "+3.14");
+    assert_eq!(format!("{:08.2}", -&pi), "-0003.14");
+    assert_eq!(format!("{pi:.4e}"), "3.1416e0");
+    assert_eq!(format!("{:e}", Real::rational(1, 8)), "1.25000000000000000000e-1");
+    let mut v = vec![Real::e(), Real::pi(), r(2).sqrt().unwrap(), q(-1, 3)];
+    v.sort();
+    assert_eq!(v, vec![q(-1, 3), r(2).sqrt().unwrap(), Real::e(), Real::pi()]);
+    let set: std::collections::BTreeSet<Real> = v.into_iter().collect();
+    assert!(set.contains(&Real::pi()));
+}

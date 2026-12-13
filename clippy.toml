@@ -1,0 +1,3 @@
+# `Real` caches approximations and its lazily computed symbolic form behind
+# interior mutability; the represented value (and hence Eq/Ord) never changes.
+ignore-interior-mutability = ["mathprecision::Real"]

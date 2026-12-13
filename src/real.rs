@@ -1104,10 +1104,23 @@ impl PartialEq for Real {
         self.try_eq(o).expect("equality undecidable for uncertified values")
     }
 }
-/// Exact ordering; `None` only when undecidable (uncertified values).
+/// Exact equality is an equivalence relation (it never answers wrongly; it
+/// panics instead when undecidable, like the comparison operators).
+impl Eq for Real {}
+
+/// Exact ordering.  Never `None`: an undecidable comparison (uncertified
+/// values only) panics rather than making `<`, `>`, `<=` and `>=` all
+/// silently false.  Use [`Real::try_cmp`] to handle that case.
 impl PartialOrd for Real {
     fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        self.try_cmp(o).ok()
+        Some(self.cmp(o))
+    }
+}
+
+/// Exact total order (see [`PartialOrd`]); enables `sort()` and ordered maps.
+impl Ord for Real {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.cmp_exact(o)
     }
 }
 
@@ -1120,14 +1133,34 @@ impl fmt::Display for Real {
         // their expansion terminates (cheap to decide); others use 20 digits.
         let exact = if self.rat { self.to_rational() } else { None };
         let digits = f.precision().unwrap_or_else(|| exact.map_or(20, |r| terminating_digits(&r)));
-        if let Ok(s) = self.try_to_decimal(digits) {
-            f.write_str(&s)
-        } else {
+        let s = self.try_to_decimal(digits).unwrap_or_else(|_| {
+            // undecidable rounding (uncertified values): an approximation, marked `~`
             let bits = u32::try_from(digits).unwrap_or(u32::MAX / 4).saturating_mul(4).saturating_add(8);
             let scaled = self.approx(bits) * BigRational::from_integer(Pow::pow(BigInt::from(10), digits));
-            write!(f, "~{}", float::format_scaled(&float::round_half_even(&scaled), digits))
-        }
+            format!("~{}", float::format_scaled(&float::round_half_even(&scaled), digits))
+        });
+        pad_number(f, &s)
     }
+}
+
+/// `{:e}`: scientific notation with `N + 1` significant digits for `{:.Ne}`
+/// (default 21), correctly rounded.
+impl fmt::LowerExp for Real {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let sig = f.precision().map_or(21, |p| p.saturating_add(1));
+        let s = self.try_to_scientific(sig).map_err(|_| fmt::Error)?;
+        pad_number(f, &s)
+    }
+}
+
+/// Apply width, fill, alignment, `+` and `0` flags to a formatted number.
+fn pad_number(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
+    let (approx, s) = s.strip_prefix('~').map_or((false, s), |rest| (true, rest));
+    let (nonneg, digits) = s.strip_prefix('-').map_or((true, s), |rest| (false, rest));
+    if approx {
+        f.write_str("~")?;
+    }
+    f.pad_integral(nonneg, "", digits)
 }
 
 /// Number of decimals of `r` if its decimal expansion terminates, else 20.
