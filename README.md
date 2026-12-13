@@ -129,7 +129,7 @@ not reduce to formal zero, though, is attempted only up to the precision limit.
 | comparison      | `Eq`/`Ord` (`==`, `<`, `sort()`, `BTreeMap` keys), `try_eq`, `try_cmp`, `try_signum`, `signum`, `is_zero`/`try_is_zero`, `max`, `min` |
 | rounding to integers | `floor`, `ceil`, `trunc`, `round` (ties away from zero), `try_round_half_even`, `fract`, and `try_*` forms |
 | inspection      | `is_rational`, `to_rational`, `is_algebraic`, `algebraic_polynomial`, `is_certified`, `symbolic`, `approx(bits)` |
-| output          | `to_f64`/`try_to_f64`, `to_f32`/`try_to_f32` (correctly rounded, ties to even), `Display` (`{}`, `{:.N}`, width/fill/`+`/`0` flags; exact for terminating decimals), `LowerExp` (`{:e}`, `{:.Ne}`), `to_decimal(n)`, `to_scientific(n)`, `Debug` (symbolic form with approximation) |
+| output          | `to_f64`/`try_to_f64`, `to_f32`/`try_to_f32` (correctly rounded, ties to even), `Display` (`{}`, `{:.N}`, width/fill/`+`/`0` flags; exact for terminating decimals built from rationals by `+ - * /` and integer powers), `LowerExp` (`{:e}`, `{:.Ne}`), `to_decimal(n)`, `to_scientific(n)`, `Debug` (symbolic form with approximation) |
 
 Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
 
@@ -146,10 +146,14 @@ Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
   uncertified generator.
 - Multiple-angle expansions are capped, so `sin(q·θ)` needs a small
   denominator for `q`. Beyond the cap the value becomes uncertified.
-- `exp` of arguments above about `10^15` cannot be evaluated: the value has
-  more than `10^15` bits. Very negative arguments are fine, since the value
-  is then known to be tiny.
-- Decimal exponents in parsed strings are limited to `±10^6`, and `powi`
+- `exp` of arguments above about `10^15` cannot be approximated: the value
+  has more than `10^15` bits. Such values (`Real::is_huge`) are still
+  compared, rounded and printed exactly when the symbolic form decides the
+  answer, so `exp(1e16) - exp(1e16)` is exactly 0. Otherwise those
+  operations return `Undecidable`, and `Display` prints `<exp overflow>`.
+  Very negative arguments are fine, since the value is then known to be tiny.
+- Decimal exponents in parsed strings (written exponent minus the number of
+  fractional digits) are limited to `±10^6`, and `powi`
   exponents to `2^24`. Beyond that the call returns an error instead of
   exhausting memory.
 - The generator registry is process-global. Whether a trigonometric value is

@@ -24,10 +24,19 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[derive(Clone)]
 pub struct CR(Arc<Node>);
 
+/// Largest `exp` argument (in absolute value) that is evaluated numerically.
+const EXP_ARG_LIMIT: i64 = 1_000_000_000_000_000;
+// reason: 1e15 is exactly representable as f64.
+#[allow(clippy::cast_precision_loss)]
+const EXP_ARG_LIMIT_F: f64 = EXP_ARG_LIMIT as f64;
+
 struct Node {
     kind: Kind,
     /// Height of the expression tree below this node.
     depth: u32,
+    /// Whether approximating this node may exceed the `exp` argument limit
+    /// (it contains `exp(x)` with `x` around 1e15 or more).
+    huge: bool,
     cache: Mutex<Option<(i64, BigInt)>>,
     /// Lazily computed argument reduction data for transcendental functions.
     reduced: OnceLock<Reduced>,
@@ -129,7 +138,30 @@ impl CR {
             | Kind::Atan(a) => a.0.depth + 1,
             Kind::Add(a, b) | Kind::Mul(a, b) => a.0.depth.max(b.0.depth) + 1,
         };
-        Self(Arc::new(Node { kind, depth, cache: Mutex::new(None), reduced: OnceLock::new() }))
+        let huge = match &kind {
+            Kind::Int(_) | Kind::Rational(_) | Kind::Pi | Kind::Ln2 | Kind::Root(_) => false,
+            // Decided once, at construction: |appr(0) - x| < 1, and evaluation
+            // refuses arguments whose appr(-4)/16 exceeds 1e15.
+            Kind::Exp(a) => a.0.huge || a.appr(0) > BigInt::from(EXP_ARG_LIMIT - 2),
+            Kind::Shift(a, _)
+            | Kind::Neg(a)
+            | Kind::Inv(a)
+            | Kind::Sqrt(a)
+            | Kind::Ln(a)
+            | Kind::Sin(a)
+            | Kind::Cos(a)
+            | Kind::Atan(a) => a.0.huge,
+            Kind::Add(a, b) | Kind::Mul(a, b) => a.0.huge || b.0.huge,
+        };
+        Self(Arc::new(Node { kind, depth, huge, cache: Mutex::new(None), reduced: OnceLock::new() }))
+    }
+
+    /// Whether approximating this number may panic because it contains an
+    /// exponential of an argument too large to evaluate (about 1e15 or more).
+    /// Such numbers can still be handled symbolically.
+    #[must_use]
+    pub fn is_huge(&self) -> bool {
+        self.0.huge
     }
 
     /// The exact integer `n`.
@@ -422,7 +454,7 @@ impl CR {
         let red = self.0.reduced.get_or_init(|| {
             let a = x.appr(-4);
             let xf = a.to_f64().unwrap_or(f64::INFINITY) / 16.0;
-            assert!(xf.is_finite() && xf.abs() <= 1e15, "exp argument too large");
+            assert!(xf.is_finite() && xf.abs() <= EXP_ARG_LIMIT_F, "exp argument too large");
             // reason: |xf| <= 1e15 (asserted above), so the rounded quotient is far
             // inside the i64 range.
             #[allow(clippy::cast_possible_truncation)]

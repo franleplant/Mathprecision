@@ -140,7 +140,9 @@ impl Real {
         }
         self.s.cell.get_or_init(|| {
             let thunk = self.s.thunk.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let thunk = thunk.expect("symbolic form is computed exactly once");
+            // The thunk is only missing if an earlier attempt to compute the
+            // symbolic form panicked (the cell is then still empty).
+            let thunk = thunk.expect("computing the symbolic form panicked earlier");
             Arc::new(gens::simplify(thunk()))
         })
     }
@@ -291,9 +293,24 @@ impl Real {
         Some(self.f().as_constant()?.poly())
     }
     /// An approximation `a` with `|self - a| < 2^-bits`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` contains `exp` of an argument of about 1e15 or more
+    /// (see [`Real::is_huge`]).
     #[must_use]
     pub fn approx(&self, bits: u32) -> BigRational {
         self.cr.approx_rational(-i64::from(bits))
+    }
+
+    /// Whether `self` contains `exp` of an argument too large to approximate
+    /// (about 1e15 or more).  Such values are still compared, rounded and
+    /// printed exactly when their symbolic form decides the answer (e.g.
+    /// `exp(1e16) - exp(1e16)` is exactly 0); otherwise those operations
+    /// return [`Error::Undecidable`] and [`Real::approx`] panics.
+    #[must_use]
+    pub fn is_huge(&self) -> bool {
+        self.cr.is_huge()
     }
 
     // ----- comparison -----------------------------------------------------
@@ -307,7 +324,10 @@ impl Real {
     pub fn try_signum(&self) -> Result<i32> {
         // Cheap and rigorous: most signs are settled by a modest approximation,
         // without building the symbolic form at all.
-        if let Some(s) = self.cr.sign_limited(-QUICK_SIGN_BITS).filter(|s| *s != 0) {
+        // Numbers containing exp of a huge argument cannot be approximated;
+        // only the symbolic tests below apply to them.
+        let huge = self.cr.is_huge();
+        if !huge && let Some(s) = self.cr.sign_limited(-QUICK_SIGN_BITS).filter(|s| *s != 0) {
             return Ok(s);
         }
         if self.f().is_zero() {
@@ -318,6 +338,9 @@ impl Real {
         }
         if let Some(c) = self.f().as_constant() {
             return Ok(c.signum());
+        }
+        if huge {
+            return Err(Error::Undecidable);
         }
         if self.f().is_certified() {
             return Ok(self.cr.sign_nonzero());
@@ -401,6 +424,9 @@ impl Real {
     /// [`Error::Undecidable`] if `self` is uncertified and too close to an
     /// integer to decide within the precision limit.
     pub fn try_floor(&self) -> Result<BigInt> {
+        if self.cr.is_huge() {
+            return self.to_rational().map(|r| r.floor().to_integer()).ok_or(Error::Undecidable);
+        }
         let a = self.cr.appr(-4);
         let mut k = num_integer::Integer::div_floor(&a, &BigInt::from(16));
         loop {
@@ -520,7 +546,8 @@ impl Real {
     /// memory), unless the base is exactly `0`, `1` or `-1`.
     pub fn powi(&self, e: i64) -> Result<Self> {
         if e.unsigned_abs() > MAX_POWI_EXPONENT {
-            let small = self.rat && self.to_rational().is_some_and(|q| q.is_zero() || q.abs().is_one());
+            // (error path only, so forcing the symbolic form here is fine)
+            let small = self.to_rational().is_some_and(|q| q.is_zero() || q.abs().is_one());
             if !small {
                 return Err(Error::Domain("exponent too large"));
             }
@@ -883,6 +910,9 @@ impl Real {
         start: i64,
         round: impl Fn(&BigRational) -> T,
     ) -> Result<T> {
+        if self.cr.is_huge() {
+            return self.to_rational().map(|r| round(&(r * scale))).ok_or(Error::Undecidable);
+        }
         let y = if scale.is_one() { self.cr.clone() } else { self.cr.mul(&CR::from_rational(scale.clone())) };
         let mut p = start;
         let mut certified = None;
@@ -913,7 +943,7 @@ impl Real {
     /// rounding boundary to decide within [`crate::uncertified_limit`].  Never
     /// for certified values.
     pub fn try_to_f64(&self) -> Result<f64> {
-        let start = self.cr.msd(-1100).unwrap_or(-1100) - 60;
+        let start = if self.cr.is_huge() { 0 } else { self.cr.msd(-1100).unwrap_or(-1100) - 60 };
         let v = self.round_with(&BigRational::one(), start, float::rational_to_f64)?;
         Ok(if v == 0.0 { self.zero_sign(0.0) } else { v })
     }
@@ -932,7 +962,7 @@ impl Real {
     ///
     /// As [`Real::try_to_f64`].
     pub fn try_to_f32(&self) -> Result<f32> {
-        let start = self.cr.msd(-200).unwrap_or(-200) - 40;
+        let start = if self.cr.is_huge() { 0 } else { self.cr.msd(-200).unwrap_or(-200) - 40 };
         let v = self.round_with(&BigRational::one(), start, float::rational_to_f32)?;
         Ok(if v == 0.0 { self.zero_sign(0.0) } else { v })
     }
@@ -998,6 +1028,9 @@ impl Real {
         let s = self.try_signum()?;
         if s == 0 {
             return Ok(format!("{}e0", float::format_scaled(&BigInt::zero(), sig - 1)));
+        }
+        if self.cr.is_huge() {
+            return Err(Error::Undecidable);
         }
         let x = self.abs();
         // find k with 10^k <= x < 10^(k+1)
@@ -1076,8 +1109,9 @@ impl FromStr for Real {
     type Err = Error;
     /// Parses exact decimals (`-12.5e-3`) and fractions (`7/3`).
     ///
-    /// Decimal exponents are limited to ±[`MAX_DECIMAL_EXPONENT`] (the value is
-    /// stored exactly, so `1e999999999` would need gigabytes).
+    /// The effective decimal exponent (the written exponent minus the number
+    /// of fractional digits) is limited to ±[`MAX_DECIMAL_EXPONENT`]: the
+    /// value is stored exactly, so `1e999999999` would need gigabytes.
     fn from_str(s: &str) -> Result<Self> {
         let s = s.trim();
         if let Some((a, b)) = s.split_once('/') {
@@ -1102,6 +1136,9 @@ impl FromStr for Real {
             return Err(Error::Parse);
         }
         let digits: BigInt = format!("0{ip}{fp}").parse().map_err(|_| Error::Parse)?;
+        // Bound the effective exponent (written exponent minus fractional
+        // digits): it also bounds the cost of reducing the fraction, which is
+        // superlinear in its size.
         let e10 = i64::try_from(fp.len()).ok().and_then(|n| exp.checked_sub(n)).ok_or(Error::Parse)?;
         if e10.unsigned_abs() > MAX_DECIMAL_EXPONENT {
             return Err(Error::Parse);
@@ -1294,15 +1331,24 @@ impl Ord for Real {
     }
 }
 
+/// Printed for values containing `exp` of an argument too large to evaluate
+/// (about 1e15 or more) that are not exactly rational.
+const UNAPPROXIMABLE: &str = "<exp overflow>";
+
 impl fmt::Display for Real {
-    /// `{}` prints exact rationals with terminating expansions exactly and
-    /// everything else correctly rounded to 20 decimals; `{:.N}` prints
-    /// exactly N correctly-rounded decimals.
+    /// `{}` prints values built from rationals by field operations exactly
+    /// when their decimal expansion terminates, and everything else (including
+    /// rational values reached through roots or transcendental functions, such
+    /// as `sqrt(4)`) correctly rounded to 20 decimals; `{:.N}` prints exactly N
+    /// correctly-rounded decimals.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Values built from rationals by field operations print exactly when
         // their expansion terminates (cheap to decide); others use 20 digits.
         let exact = if self.rat { self.to_rational() } else { None };
         let digits = f.precision().unwrap_or_else(|| exact.map_or(20, |r| terminating_digits(&r)));
+        if self.cr.is_huge() && self.to_rational().is_none() {
+            return f.pad(UNAPPROXIMABLE);
+        }
         let s = self.try_to_decimal(digits).unwrap_or_else(|_| {
             // undecidable rounding (uncertified values): an approximation, marked `~`
             let bits = u32::try_from(digits).unwrap_or(u32::MAX / 4).saturating_mul(4).saturating_add(8);
@@ -1318,7 +1364,21 @@ impl fmt::Display for Real {
 impl fmt::LowerExp for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sig = f.precision().map_or(21, |p| p.saturating_add(1));
-        let s = self.try_to_scientific(sig).map_err(|_| fmt::Error)?;
+        let s = match self.try_to_scientific(sig) {
+            Ok(s) => s,
+            Err(Error::Undecidable) if self.cr.is_huge() => return f.pad(UNAPPROXIMABLE),
+            Err(Error::Undecidable) => {
+                // undecidable rounding (uncertified values): like `Display`, print
+                // an approximation marked `~` instead of failing the formatter
+                let extra = i64::try_from(sig).unwrap_or(i64::MAX / 8).saturating_mul(4).saturating_add(8);
+                let approx = self
+                    .cr
+                    .msd(neg_limit())
+                    .map_or_else(Self::zero, |m| Self::from(self.cr.approx_rational(m.saturating_sub(extra))));
+                format!("~{}", approx.try_to_scientific(sig).map_err(|_| fmt::Error)?)
+            }
+            Err(_) => return Err(fmt::Error),
+        };
         pad_number(f, &s)
     }
 }
@@ -1351,6 +1411,9 @@ fn terminating_digits(r: &BigRational) -> usize {
 
 impl fmt::Debug for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.cr.is_huge() {
+            return write!(f, "Real({} ≈ {UNAPPROXIMABLE})", self.symbolic());
+        }
         let approx = self.cr.approx_rational(-64).to_f64().unwrap_or(f64::NAN);
         write!(f, "Real({} ≈ {approx:e})", self.symbolic())
     }

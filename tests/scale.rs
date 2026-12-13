@@ -89,3 +89,38 @@ fn equal_values_built_on_different_threads_compare_equal() {
         assert_eq!(v.try_eq(&vals[0]), Ok(true));
     }
 }
+
+#[test]
+fn limits_apply_to_values_not_representations() {
+    // a base that is exactly 1, reached through a root
+    let one = r(4).sqrt().unwrap() / r(2);
+    assert_eq!(one.powi(1 << 25).unwrap(), r(1));
+    // long exact mantissas within the exponent limit parse
+    let long = format!("0.{}1", "0".repeat(9_999));
+    assert!(long.parse::<Real>().unwrap() > Real::zero());
+}
+
+#[test]
+fn lower_exp_marks_undecidable_values_as_approximate() {
+    // asin(sin 1) - 1 is zero but not recognized as such (uncertified)
+    let x = r(1).sin().asin().unwrap() - r(1) + r(10);
+    assert_eq!(format!("{x:.3e}"), "~1.000e1");
+}
+
+#[test]
+fn values_containing_huge_exponentials_are_handled_symbolically() {
+    let a = r(10).powi(16).unwrap().exp();
+    assert!(a.is_huge());
+    assert_eq!(a, a.clone());
+    assert_eq!((&a - &a).signum(), 0);
+    assert!(a.try_signum().is_ok_and(|s| s == 1));
+    let one = &a * &(-r(10).powi(16).unwrap()).exp();
+    assert_eq!(one.to_f64().to_bits(), 1.0_f64.to_bits());
+    assert_eq!(one.floor(), 1.into());
+    assert_eq!(format!("{one}"), "1.00000000000000000000");
+    assert_eq!(format!("{a}"), "<exp overflow>");
+    assert_eq!(format!("{a:e}"), "<exp overflow>");
+    assert!(format!("{a:?}").contains("<exp overflow>"));
+    assert!(a.try_to_f64().is_err());
+    assert!(!(&a + &r(1)).try_eq(&a).unwrap());
+}
