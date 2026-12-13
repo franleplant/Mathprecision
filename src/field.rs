@@ -25,38 +25,45 @@ use std::fmt;
 pub struct Monomial(pub Vec<(GenId, BigRational)>);
 
 impl Monomial {
-    pub fn one() -> Monomial {
-        Monomial(vec![])
+    #[must_use]
+    pub const fn one() -> Self {
+        Self(vec![])
     }
-    pub fn generator(g: GenId) -> Monomial {
-        Monomial(vec![(g, BigRational::one())])
+    #[must_use]
+    pub fn generator(g: GenId) -> Self {
+        Self(vec![(g, BigRational::one())])
     }
-    pub fn is_one(&self) -> bool {
+    #[must_use]
+    pub const fn is_one(&self) -> bool {
         self.0.is_empty()
     }
-    pub fn mul(&self, o: &Monomial) -> Monomial {
+    pub fn mul(&self, o: &Self) -> Self {
         let mut m: BTreeMap<GenId, BigRational> = self.0.iter().cloned().collect();
         for (g, e) in &o.0 {
             let v = m.entry(*g).or_insert_with(BigRational::zero);
             *v += e;
         }
-        Monomial(m.into_iter().filter(|(_, e)| !e.is_zero()).collect())
+        Self(m.into_iter().filter(|(_, e)| !e.is_zero()).collect())
     }
-    pub fn pow(&self, q: &BigRational) -> Monomial {
+    #[must_use]
+    pub fn pow(&self, q: &BigRational) -> Self {
         if q.is_zero() {
-            return Monomial::one();
+            return Self::one();
         }
-        Monomial(self.0.iter().map(|(g, e)| (*g, e * q)).collect())
+        Self(self.0.iter().map(|(g, e)| (*g, e * q)).collect())
     }
-    pub fn inv(&self) -> Monomial {
+    #[must_use]
+    pub fn inv(&self) -> Self {
         self.pow(&-BigRational::one())
     }
     /// Drop zero exponents.
-    pub fn clean(self) -> Monomial {
-        Monomial(self.0.into_iter().filter(|(_, e)| !e.is_zero()).collect())
+    #[must_use]
+    pub fn clean(self) -> Self {
+        Self(self.0.into_iter().filter(|(_, e)| !e.is_zero()).collect())
     }
     /// Lexicographic term order (compatible with multiplication).
-    pub fn lex_cmp(&self, o: &Monomial) -> std::cmp::Ordering {
+    #[must_use]
+    pub fn lex_cmp(&self, o: &Self) -> std::cmp::Ordering {
         use std::cmp::Ordering;
         let (mut i, mut j) = (0, 0);
         let zero = BigRational::zero();
@@ -95,7 +102,7 @@ impl Monomial {
         }
     }
     pub fn exponent_of(&self, g: GenId) -> BigRational {
-        self.0.iter().find(|(h, _)| *h == g).map(|(_, e)| e.clone()).unwrap_or_else(BigRational::zero)
+        self.0.iter().find(|(h, _)| *h == g).map_or_else(BigRational::zero, |(_, e)| e.clone())
     }
 }
 
@@ -107,25 +114,31 @@ pub struct Poly {
 }
 
 impl Poly {
-    pub fn zero() -> Poly {
-        Poly { terms: BTreeMap::new() }
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self { terms: BTreeMap::new() }
     }
-    pub fn constant(c: Alg) -> Poly {
-        Poly::term(Monomial::one(), c)
+    #[must_use]
+    pub fn constant(c: Alg) -> Self {
+        Self::term(Monomial::one(), c)
     }
-    pub fn term(m: Monomial, c: Alg) -> Poly {
+    #[must_use]
+    pub fn term(m: Monomial, c: Alg) -> Self {
         let mut terms = BTreeMap::new();
         if !c.is_zero() {
             terms.insert(m, c);
         }
-        Poly { terms }
+        Self { terms }
     }
-    pub fn generator(g: GenId) -> Poly {
-        Poly::term(Monomial::generator(g), Alg::one())
+    #[must_use]
+    pub fn generator(g: GenId) -> Self {
+        Self::term(Monomial::generator(g), Alg::one())
     }
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.terms.is_empty()
     }
+    #[must_use]
     pub fn as_constant(&self) -> Option<Alg> {
         if self.terms.is_empty() {
             return Some(Alg::zero());
@@ -138,6 +151,7 @@ impl Poly {
         }
         None
     }
+    #[must_use]
     pub fn single_term(&self) -> Option<(Monomial, Alg)> {
         if self.terms.len() == 1 {
             let (m, c) = self.terms.iter().next().unwrap();
@@ -162,21 +176,25 @@ impl Poly {
             }
         }
     }
-    pub fn add(&self, o: &Poly) -> Poly {
+    #[must_use]
+    pub fn add(&self, o: &Self) -> Self {
         let mut r = self.clone();
         for (m, c) in &o.terms {
             r.add_term(m.clone(), c.clone());
         }
         r
     }
-    pub fn neg(&self) -> Poly {
-        Poly { terms: self.terms.iter().map(|(m, c)| (m.clone(), c.neg())).collect() }
+    #[must_use]
+    pub fn neg(&self) -> Self {
+        Self { terms: self.terms.iter().map(|(m, c)| (m.clone(), c.neg())).collect() }
     }
-    pub fn sub(&self, o: &Poly) -> Poly {
+    #[must_use]
+    pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
-    pub fn mul(&self, o: &Poly) -> Poly {
-        let mut r = Poly::zero();
+    #[must_use]
+    pub fn mul(&self, o: &Self) -> Self {
+        let mut r = Self::zero();
         for (m1, c1) in &self.terms {
             for (m2, c2) in &o.terms {
                 r.add_term(m1.mul(m2), c1.mul(c2));
@@ -184,17 +202,20 @@ impl Poly {
         }
         r
     }
-    pub fn mul_term(&self, m: &Monomial, c: &Alg) -> Poly {
+    #[must_use]
+    pub fn mul_term(&self, m: &Monomial, c: &Alg) -> Self {
         if c.is_zero() {
-            return Poly::zero();
+            return Self::zero();
         }
-        Poly { terms: self.terms.iter().map(|(m1, c1)| (m1.mul(m), c1.mul(c))).collect() }
+        Self { terms: self.terms.iter().map(|(m1, c1)| (m1.mul(m), c1.mul(c))).collect() }
     }
-    pub fn scale(&self, c: &Alg) -> Poly {
+    #[must_use]
+    pub fn scale(&self, c: &Alg) -> Self {
         self.mul_term(&Monomial::one(), c)
     }
-    pub fn powi(&self, e: u64) -> Poly {
-        let mut result = Poly::constant(Alg::one());
+    #[must_use]
+    pub fn powi(&self, e: u64) -> Self {
+        let mut result = Self::constant(Alg::one());
         let mut base = self.clone();
         let mut e = e;
         while e > 0 {
@@ -209,15 +230,18 @@ impl Poly {
         result
     }
     /// The leading term in lexicographic order (panics on zero).
+    #[must_use]
     pub fn lex_leading_term(&self) -> (Monomial, Alg) {
         let (m, c) = self.terms.iter().max_by(|a, b| a.0.lex_cmp(b.0)).expect("nonzero");
         (m.clone(), c.clone())
     }
+    #[must_use]
     pub fn gens(&self) -> BTreeSet<GenId> {
         self.terms.keys().flat_map(|m| m.0.iter().map(|(g, _)| *g)).collect()
     }
     /// Formal structural equality (coefficients compared exactly).
-    pub fn formally_eq(&self, o: &Poly) -> bool {
+    #[must_use]
+    pub fn formally_eq(&self, o: &Self) -> bool {
         // coefficients are never zero, so the monomial sets must agree
         self.terms.len() == o.terms.len()
             && self.terms.keys().eq(o.terms.keys())
@@ -228,6 +252,7 @@ impl Poly {
 /// Exact `n`-th root of a polynomial, if it is a perfect `n`-th power
 /// (with real coefficients; even roots need a positive leading coefficient)
 /// whose generators that are not known positive keep integer exponents.
+#[must_use]
 pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
     if s.is_zero() {
         return Some(Poly::zero());
@@ -257,12 +282,12 @@ pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
             }
         }
     }
-    let denom = tc.powi(n as i64 - 1).mul(&Alg::Rat(nq.clone()));
-    let tm_pow = tm.pow(&(BigRational::from_integer(BigInt::from(n as i64 - 1))));
-    let mut t = Poly::term(tm.clone(), tc.clone());
+    let denom = tc.powi(i64::from(n) - 1).mul(&Alg::Rat(nq));
+    let tm_pow = tm.pow(&(BigRational::from_integer(BigInt::from(i64::from(n) - 1))));
+    let mut t = Poly::term(tm.clone(), tc);
     let mut last = tm;
     for _ in 0..(4 * s.terms.len() + 16) {
-        let r = s.sub(&t.powi(n as u64));
+        let r = s.sub(&t.powi(u64::from(n)));
         if r.is_zero() {
             // rational exponents are only allowed on positive generators
             let ok = t.terms.keys().all(|m| m.0.iter().all(|(g, e)| e.is_integer() || gens::info(*g).positive));
@@ -299,99 +324,115 @@ pub struct Frac {
 }
 
 impl Frac {
-    pub fn from_poly(p: Poly) -> Frac {
-        Frac { num: p, den: Poly::constant(Alg::one()) }
+    #[must_use]
+    pub fn from_poly(p: Poly) -> Self {
+        Self { num: p, den: Poly::constant(Alg::one()) }
     }
-    pub fn constant(c: Alg) -> Frac {
-        Frac::from_poly(Poly::constant(c))
+    #[must_use]
+    pub fn constant(c: Alg) -> Self {
+        Self::from_poly(Poly::constant(c))
     }
-    pub fn int(n: i64) -> Frac {
-        Frac::constant(Alg::from_int(n))
+    #[must_use]
+    pub fn int(n: i64) -> Self {
+        Self::constant(Alg::from_int(n))
     }
-    pub fn rational(r: BigRational) -> Frac {
-        Frac::constant(Alg::Rat(r))
+    #[must_use]
+    pub fn rational(r: BigRational) -> Self {
+        Self::constant(Alg::Rat(r))
     }
-    pub fn generator(g: GenId) -> Frac {
-        Frac::from_poly(Poly::generator(g))
+    #[must_use]
+    pub fn generator(g: GenId) -> Self {
+        Self::from_poly(Poly::generator(g))
     }
 
-    fn normalize(num: Poly, den: Poly) -> Frac {
+    fn normalize(num: Poly, den: Poly) -> Self {
         assert!(!den.is_zero(), "formal division by zero");
         if num.is_zero() {
-            return Frac::int(0);
+            return Self::int(0);
         }
         if let Some((m, c)) = den.single_term() {
-            return Frac::from_poly(num.mul_term(&m.inv(), &c.inv()));
+            return Self::from_poly(num.mul_term(&m.inv(), &c.inv()));
         }
         // num = k * den for a constant k?
-        if num.terms.len() == den.terms.len() {
-            if num.terms.keys().eq(den.terms.keys()) {
+        if num.terms.len() == den.terms.len()
+            && num.terms.keys().eq(den.terms.keys()) {
                 // pick the cheapest coefficient pair to compute the ratio
                 let m = den.terms.iter().min_by_key(|(m, c)| (c.degree(), num.terms[*m].degree())).unwrap().0;
                 let (c1, c2) = (&num.terms[m], &den.terms[m]);
                 let k = c1.div(c2);
                 if num.formally_eq(&den.scale(&k)) {
-                    return Frac::constant(k);
+                    return Self::constant(k);
                 }
             }
-        }
         // make the leading coefficient of den equal to 1
         let (_, lc) = den.terms.iter().next_back().unwrap();
         if !lc.is_one() {
             let li = lc.inv();
-            return Frac { num: num.scale(&li), den: den.scale(&li) };
+            return Self { num: num.scale(&li), den: den.scale(&li) };
         }
-        Frac { num, den }
+        Self { num, den }
     }
 
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.num.is_zero()
     }
+    #[must_use]
     pub fn as_constant(&self) -> Option<Alg> {
         if self.den.as_constant().is_some_and(|c| c.is_one()) { self.num.as_constant() } else { None }
     }
     /// The element as a Laurent polynomial, if its denominator is trivial.
+    #[must_use]
     pub fn as_poly(&self) -> Option<&Poly> {
         if self.den.as_constant().is_some_and(|c| c.is_one()) { Some(&self.num) } else { None }
     }
-    pub fn add(&self, o: &Frac) -> Frac {
+    #[must_use]
+    pub fn add(&self, o: &Self) -> Self {
         if self.den.formally_eq(&o.den) {
-            return Frac::normalize(self.num.add(&o.num), self.den.clone());
+            return Self::normalize(self.num.add(&o.num), self.den.clone());
         }
-        Frac::normalize(self.num.mul(&o.den).add(&o.num.mul(&self.den)), self.den.mul(&o.den))
+        Self::normalize(self.num.mul(&o.den).add(&o.num.mul(&self.den)), self.den.mul(&o.den))
     }
-    pub fn neg(&self) -> Frac {
-        Frac { num: self.num.neg(), den: self.den.clone() }
+    #[must_use]
+    pub fn neg(&self) -> Self {
+        Self { num: self.num.neg(), den: self.den.clone() }
     }
-    pub fn sub(&self, o: &Frac) -> Frac {
+    #[must_use]
+    pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
-    pub fn mul(&self, o: &Frac) -> Frac {
-        Frac::normalize(self.num.mul(&o.num), self.den.mul(&o.den))
+    #[must_use]
+    pub fn mul(&self, o: &Self) -> Self {
+        Self::normalize(self.num.mul(&o.num), self.den.mul(&o.den))
     }
     /// Panics if `o` is formally zero.
-    pub fn div(&self, o: &Frac) -> Frac {
-        Frac::normalize(self.num.mul(&o.den), self.den.mul(&o.num))
+    #[must_use]
+    pub fn div(&self, o: &Self) -> Self {
+        Self::normalize(self.num.mul(&o.den), self.den.mul(&o.num))
     }
-    pub fn powi(&self, e: i64) -> Frac {
+    #[must_use]
+    pub fn powi(&self, e: i64) -> Self {
         if e >= 0 {
-            Frac::normalize(self.num.powi(e as u64), self.den.powi(e as u64))
+            Self::normalize(self.num.powi(e as u64), self.den.powi(e as u64))
         } else {
-            Frac::normalize(self.den.powi((-e) as u64), self.num.powi((-e) as u64))
+            Self::normalize(self.den.powi((-e) as u64), self.num.powi((-e) as u64))
         }
     }
+    #[must_use]
     pub fn gens(&self) -> BTreeSet<GenId> {
         let mut s = self.num.gens();
         s.extend(self.den.gens());
         s
     }
-    pub fn formally_eq(&self, o: &Frac) -> bool {
+    #[must_use]
+    pub fn formally_eq(&self, o: &Self) -> bool {
         if self.den.formally_eq(&o.den) {
             return self.num.formally_eq(&o.num);
         }
         self.num.mul(&o.den).formally_eq(&o.num.mul(&self.den))
     }
     /// True if all generators are certified algebraically independent.
+    #[must_use]
     pub fn is_certified(&self) -> bool {
         self.gens().iter().all(|g| gens::info(*g).certified)
     }

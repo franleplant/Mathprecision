@@ -157,7 +157,7 @@ fn uncertified_values_still_work_numerically() {
     // log of a non-monomial is outside the certified machinery
     let s = (Real::pi() + r(1)).ln().unwrap();
     assert!(!s.is_certified());
-    assert_eq!(s.to_f64(), (std::f64::consts::PI + 1.0).ln());
+    assert_eq!(s.to_f64(), std::f64::consts::PI.ln_1p());
     assert!(s > q(14, 10));
     // formal rules still apply to uncertified generators
     assert!((&s - &s).is_zero());

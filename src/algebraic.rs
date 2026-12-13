@@ -38,12 +38,14 @@ fn rat(n: i64) -> BigRational {
 }
 
 /// Simplest rational (smallest denominator) in the closed interval [lo, hi].
+#[must_use]
 pub fn simplest_between(lo: &BigRational, hi: &BigRational) -> BigRational {
     simplest_between_bounded(lo, hi, None).expect("unbounded search always succeeds")
 }
 
 /// The simplest rational in `[lo, hi]`, or `None` if its denominator would exceed
 /// `max_den`. Iterative continued-fraction walk on integer pairs (no gcds).
+#[must_use]
 pub fn simplest_between_bounded(lo: &BigRational, hi: &BigRational, max_den: Option<&BigInt>) -> Option<BigRational> {
     debug_assert!(lo <= hi);
     if !lo.is_positive() && !hi.is_negative() {
@@ -70,11 +72,10 @@ pub fn simplest_between_bounded(lo: &BigRational, hi: &BigRational, max_den: Opt
         let t = last.clone().unwrap_or_else(|| f.clone());
         let p2 = &t * &p1 + &p0;
         let q2 = &t * &q1 + &q0;
-        if let Some(m) = max_den {
-            if q2 > *m {
+        if let Some(m) = max_den
+            && q2 > *m {
                 return None;
             }
-        }
         if last.is_some() {
             return Some(BigRational::new(p2, q2));
         }
@@ -149,10 +150,10 @@ fn dyadic(a: &BigInt, p: i64) -> BigRational {
 }
 
 impl AlgNum {
-    pub fn poly(&self) -> &IPoly {
+    pub const fn poly(&self) -> &IPoly {
         &self.poly
     }
-    pub fn cr(&self) -> &CR {
+    pub const fn cr(&self) -> &CR {
         &self.cr
     }
     fn sturm(&self) -> &Vec<IPoly> {
@@ -182,16 +183,16 @@ const MAX_FACTOR_DEGREE: usize = 24;
 impl AlgNum {
     /// Replace the polynomial by a (usually the minimal) factor having this
     /// number as a root.  Candidates are found with LLL and verified exactly.
-    fn reduce_degree(self) -> AlgNum {
+    fn reduce_degree(self) -> Self {
         let d = poly::degree(&self.poly);
         if d <= 2 {
             return self;
         }
         let iso = self.isolating_interval().clone();
-        let coef_bits = self.poly.iter().map(|c| c.bits()).max().unwrap_or(0) as i64 + 8;
+        let coef_bits = self.poly.iter().map(num_bigint::BigInt::bits).max().unwrap_or(0) as i64 + 8;
         let mag = self.cr.msd(-64).unwrap_or(0).max(0);
         let candidates = crate::modfactor::possible_factor_degrees(&self.poly);
-        for k in candidates.into_iter().filter(|&k| k >= 2 && k <= MAX_FACTOR_DEGREE) {
+        for k in candidates.into_iter().filter(|&k| (2..=MAX_FACTOR_DEGREE).contains(&k)) {
             let k64 = k as i64;
             // Mignotte: factor coefficients have at most ~ k + coef_bits bits.
             let hbits = k64 + coef_bits;
@@ -205,7 +206,7 @@ impl AlgNum {
             let g = poly::gcd(&self.poly, &q);
             let dg = poly::degree(&g);
             if dg >= 1 && dg < d && poly::count_roots(&poly::sturm(&g), &iso.0, &iso.1) == 1 {
-                let n = AlgNum { poly: g, cr: self.cr.clone(), sturm: OnceLock::new(), iso: OnceLock::new() };
+                let n = Self { poly: g, cr: self.cr, sturm: OnceLock::new(), iso: OnceLock::new() };
                 let _ = n.iso.set(iso);
                 return n;
             }
@@ -215,23 +216,27 @@ impl AlgNum {
 }
 
 impl Alg {
-    pub fn from_int(n: i64) -> Alg {
-        Alg::Rat(rat(n))
+    #[must_use]
+    pub fn from_int(n: i64) -> Self {
+        Self::Rat(rat(n))
     }
-    pub fn zero() -> Alg {
-        Alg::Rat(BigRational::zero())
+    #[must_use]
+    pub fn zero() -> Self {
+        Self::Rat(BigRational::zero())
     }
-    pub fn one() -> Alg {
-        Alg::Rat(BigRational::one())
+    #[must_use]
+    pub fn one() -> Self {
+        Self::Rat(BigRational::one())
     }
 
     /// Build from a polynomial (any; it is made square-free) and an
     /// approximation `cr` converging to one of its real roots.
-    pub fn from_poly_cr(p: &[BigInt], cr: CR) -> Alg {
+    #[must_use]
+    pub fn from_poly_cr(p: &[BigInt], cr: CR) -> Self {
         let p = poly::squarefree(p);
         assert!(poly::degree(&p) >= 1, "algebraic number needs a nonconstant polynomial");
         if poly::degree(&p) == 1 {
-            return Alg::Rat(BigRational::new(-p[0].clone(), p[1].clone()));
+            return Self::Rat(BigRational::new(-p[0].clone(), p[1].clone()));
         }
         let n = AlgNum { poly: p, cr, sturm: OnceLock::new(), iso: OnceLock::new() };
         // rationality test: any rational root has denominator | lc.
@@ -246,14 +251,15 @@ impl Alg {
             // x is either c or another root; decide with the isolating interval.
             let (ilo, ihi) = n.isolating_interval().clone();
             if c > ilo && c <= ihi {
-                return Alg::Rat(c);
+                return Self::Rat(c);
             }
         }
-        Alg::Irr(Arc::new(n.reduce_degree()))
+        Self::Irr(Arc::new(n.reduce_degree()))
     }
 
     /// All real roots of an integer polynomial, in increasing order.
-    pub fn roots_of(p: &[BigInt]) -> Vec<Alg> {
+    #[must_use]
+    pub fn roots_of(p: &[BigInt]) -> Vec<Self> {
         let p = poly::squarefree(p);
         if poly::degree(&p) == 0 {
             return vec![];
@@ -266,55 +272,62 @@ impl Alg {
         ivs.into_iter()
             .map(|(lo, hi)| {
                 if lo == hi {
-                    Alg::Rat(lo)
+                    Self::Rat(lo)
                 } else {
-                    Alg::from_poly_cr(&p, CR::root(p.clone(), lo, hi))
+                    Self::from_poly_cr(&p, CR::root(p.clone(), lo, hi))
                 }
             })
             .collect()
     }
 
-    pub fn as_rational(&self) -> Option<&BigRational> {
+    #[must_use]
+    pub const fn as_rational(&self) -> Option<&BigRational> {
         match self {
-            Alg::Rat(r) => Some(r),
-            Alg::Irr(_) => None,
+            Self::Rat(r) => Some(r),
+            Self::Irr(_) => None,
         }
     }
 
+    #[must_use]
     pub fn is_zero(&self) -> bool {
-        matches!(self, Alg::Rat(r) if r.is_zero())
+        matches!(self, Self::Rat(r) if r.is_zero())
     }
 
+    #[must_use]
     pub fn is_one(&self) -> bool {
-        matches!(self, Alg::Rat(r) if r.is_one())
+        matches!(self, Self::Rat(r) if r.is_one())
     }
 
+    #[must_use]
     pub fn degree(&self) -> usize {
         match self {
-            Alg::Rat(_) => 1,
-            Alg::Irr(a) => poly::degree(&a.poly),
+            Self::Rat(_) => 1,
+            Self::Irr(a) => poly::degree(&a.poly),
         }
     }
 
     /// A polynomial (square-free, primitive) with this number as a root.
+    #[must_use]
     pub fn poly(&self) -> IPoly {
         match self {
-            Alg::Rat(r) => vec![-r.numer().clone(), r.denom().clone()],
-            Alg::Irr(a) => a.poly.clone(),
+            Self::Rat(r) => vec![-r.numer().clone(), r.denom().clone()],
+            Self::Irr(a) => a.poly.clone(),
         }
     }
 
+    #[must_use]
     pub fn cr(&self) -> CR {
         match self {
-            Alg::Rat(r) => CR::from_rational(r.clone()),
-            Alg::Irr(a) => a.cr.clone(),
+            Self::Rat(r) => CR::from_rational(r.clone()),
+            Self::Irr(a) => a.cr.clone(),
         }
     }
 
     /// Exact sign (-1, 0, 1).  Always terminates.
+    #[must_use]
     pub fn signum(&self) -> i32 {
         match self {
-            Alg::Rat(r) => {
+            Self::Rat(r) => {
                 if r.is_zero() {
                     0
                 } else if r.is_positive() {
@@ -323,14 +336,15 @@ impl Alg {
                     -1
                 }
             }
-            Alg::Irr(a) => a.cr.sign_nonzero(),
+            Self::Irr(a) => a.cr.sign_nonzero(),
         }
     }
 
-    pub fn neg(&self) -> Alg {
+    #[must_use]
+    pub fn neg(&self) -> Self {
         match self {
-            Alg::Rat(r) => Alg::Rat(-r),
-            Alg::Irr(a) => Alg::Irr(Arc::new(AlgNum {
+            Self::Rat(r) => Self::Rat(-r),
+            Self::Irr(a) => Self::Irr(Arc::new(AlgNum {
                 poly: poly::primitive(&poly::neg_x(&a.poly)),
                 cr: a.cr.neg(),
                 sturm: OnceLock::new(),
@@ -339,44 +353,47 @@ impl Alg {
         }
     }
 
-    pub fn add(&self, o: &Alg) -> Alg {
+    #[must_use]
+    pub fn add(&self, o: &Self) -> Self {
         match (self, o) {
-            (Alg::Rat(a), Alg::Rat(b)) => Alg::Rat(a + b),
-            (Alg::Rat(r), x) | (x, Alg::Rat(r)) if r.is_zero() => x.clone(),
-            (Alg::Irr(x), Alg::Irr(y)) if let Some(((r1, s1), (r2, q, sg))) = quad_pair(x, y) => {
+            (Self::Rat(a), Self::Rat(b)) => Self::Rat(a + b),
+            (Self::Rat(r), x) | (x, Self::Rat(r)) if r.is_zero() => x.clone(),
+            (Self::Irr(x), Self::Irr(y)) if let Some(((r1, s1), (r2, q, sg))) = quad_pair(x, y) => {
                 from_quad(&r1 + &r2, &s1 + BigRational::one(), q, sg)
             }
-            (Alg::Irr(_), Alg::Irr(_)) if self.eq_exact(&o.neg()) => Alg::zero(),
-            (Alg::Irr(_), Alg::Irr(_)) if self.eq_exact(o) => self.mul(&Alg::from_int(2)),
+            (Self::Irr(_), Self::Irr(_)) if self.eq_exact(&o.neg()) => Self::zero(),
+            (Self::Irr(_), Self::Irr(_)) if self.eq_exact(o) => self.mul(&Self::from_int(2)),
             _ => {
                 let p = poly::sum_poly(&self.poly(), &o.poly());
-                Alg::from_poly_cr(&p, self.cr().add(&o.cr()))
+                Self::from_poly_cr(&p, self.cr().add(&o.cr()))
             }
         }
     }
 
-    pub fn sub(&self, o: &Alg) -> Alg {
+    #[must_use]
+    pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
 
-    pub fn mul(&self, o: &Alg) -> Alg {
+    #[must_use]
+    pub fn mul(&self, o: &Self) -> Self {
         match (self, o) {
-            (Alg::Rat(a), Alg::Rat(b)) => Alg::Rat(a * b),
-            (Alg::Rat(r), _) | (_, Alg::Rat(r)) if r.is_zero() => Alg::zero(),
-            (Alg::Rat(r), x) | (x, Alg::Rat(r)) if r.is_one() => x.clone(),
-            (Alg::Irr(x), Alg::Irr(y)) if let Some(((r1, s1), (r2, q, sg))) = quad_pair(x, y) => {
+            (Self::Rat(a), Self::Rat(b)) => Self::Rat(a * b),
+            (Self::Rat(r), _) | (_, Self::Rat(r)) if r.is_zero() => Self::zero(),
+            (Self::Rat(r), x) | (x, Self::Rat(r)) if r.is_one() => x.clone(),
+            (Self::Irr(x), Self::Irr(y)) if let Some(((r1, s1), (r2, q, sg))) = quad_pair(x, y) => {
                 // (r1 + s1 t)(r2 + t), t^2 = q   (t = y - r2)
                 let c0 = &r1 * &r2 + &s1 * &q;
                 let c1 = &r1 + &s1 * &r2;
                 from_quad(c0, c1, q, sg)
             }
-            (Alg::Irr(x), Alg::Irr(y)) if Arc::ptr_eq(x, y) => self.powi(2),
-            (Alg::Rat(r), Alg::Irr(x)) | (Alg::Irr(x), Alg::Rat(r)) => {
+            (Self::Irr(x), Self::Irr(y)) if Arc::ptr_eq(x, y) => self.powi(2),
+            (Self::Rat(r), Self::Irr(x)) | (Self::Irr(x), Self::Rat(r)) => {
                 // scale: roots of p(x/r): coefficients p_i * v^i * u^(d-i) for r = u/v
                 let (u, v) = (r.numer(), r.denom());
                 let d = x.poly.len() - 1;
                 let p: IPoly = x.poly.iter().enumerate().map(|(i, c)| c * v.pow(i as u32) * u.pow((d - i) as u32)).collect();
-                Alg::Irr(Arc::new(AlgNum {
+                Self::Irr(Arc::new(AlgNum {
                     poly: poly::primitive(&p),
                     cr: x.cr.mul(&CR::from_rational(r.clone())),
                     sturm: OnceLock::new(),
@@ -385,19 +402,20 @@ impl Alg {
             }
             _ => {
                 let p = poly::prod_poly(&poly::strip_x(&self.poly()), &poly::strip_x(&o.poly()));
-                Alg::from_poly_cr(&p, self.cr().mul(&o.cr()))
+                Self::from_poly_cr(&p, self.cr().mul(&o.cr()))
             }
         }
     }
 
     /// Multiplicative inverse; panics on zero.
-    pub fn inv(&self) -> Alg {
+    #[must_use]
+    pub fn inv(&self) -> Self {
         match self {
-            Alg::Rat(r) => {
+            Self::Rat(r) => {
                 assert!(!r.is_zero(), "division by zero");
-                Alg::Rat(r.recip())
+                Self::Rat(r.recip())
             }
-            Alg::Irr(a) => Alg::Irr(Arc::new(AlgNum {
+            Self::Irr(a) => Self::Irr(Arc::new(AlgNum {
                 poly: poly::reverse(&a.poly),
                 cr: a.cr.inv(),
                 sturm: OnceLock::new(),
@@ -406,40 +424,42 @@ impl Alg {
         }
     }
 
-    pub fn div(&self, o: &Alg) -> Alg {
+    #[must_use]
+    pub fn div(&self, o: &Self) -> Self {
         self.mul(&o.inv())
     }
 
-    pub fn powi(&self, e: i64) -> Alg {
+    #[must_use]
+    pub fn powi(&self, e: i64) -> Self {
         if e < 0 {
             return self.inv().powi_u(e.unsigned_abs());
         }
         self.powi_u(e as u64)
     }
 
-    fn powi_u(&self, e: u64) -> Alg {
-        if let Alg::Rat(r) = self {
+    fn powi_u(&self, e: u64) -> Self {
+        if let Self::Rat(r) = self {
             if let Ok(e32) = i32::try_from(e) {
-                return Alg::Rat(r.pow(e32));
+                return Self::Rat(r.pow(e32));
             }
             if r.is_zero() || r.is_one() {
                 return self.clone();
             }
             if (-r).is_one() {
-                return if e % 2 == 0 { Alg::one() } else { self.clone() };
+                return if e.is_multiple_of(2) { Self::one() } else { self.clone() };
             }
         }
         if e == 0 {
-            return Alg::one();
+            return Self::one();
         }
         if e == 1 {
             return self.clone();
         }
-        if e <= 64 && matches!(self, Alg::Irr(_)) {
+        if e <= 64 && matches!(self, Self::Irr(_)) {
             let p = poly::pow_poly(&self.poly(), e as usize);
-            return Alg::from_poly_cr(&p, self.cr().powi(e as i64));
+            return Self::from_poly_cr(&p, self.cr().powi(e as i64));
         }
-        let mut result = Alg::one();
+        let mut result = Self::one();
         let mut base = self.clone();
         let mut e = e;
         while e > 0 {
@@ -456,37 +476,39 @@ impl Alg {
 
     /// The real `n`-th root (principal: non-negative for even `n`).
     /// Returns `None` for even roots of negative numbers.
-    pub fn nth_root(&self, n: u32) -> Option<Alg> {
+    #[must_use]
+    pub fn nth_root(&self, n: u32) -> Option<Self> {
         assert!(n >= 1);
         if n == 1 {
             return Some(self.clone());
         }
         let s = self.signum();
         if s == 0 {
-            return Some(Alg::zero());
+            return Some(Self::zero());
         }
         if s < 0 {
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 return None;
             }
             return Some(self.neg().nth_root(n)?.neg());
         }
-        if let Alg::Rat(r) = self {
+        if let Self::Rat(r) = self {
             let a = r.numer().nth_root(n);
             let b = r.denom().nth_root(n);
             if a.pow(n) == *r.numer() && b.pow(n) == *r.denom() {
-                return Some(Alg::Rat(BigRational::new(a, b)));
+                return Some(Self::Rat(BigRational::new(a, b)));
             }
         }
         let p = poly::compose_pow(&self.poly(), n as usize);
         let base = self.cr();
-        let cr = if n == 2 { base.sqrt() } else { base.ln().mul(&CR::from_rational(BigRational::new(1.into(), (n as i64).into()))).exp() };
-        Some(Alg::from_poly_cr(&p, cr))
+        let cr = if n == 2 { base.sqrt() } else { base.ln().mul(&CR::from_rational(BigRational::new(1.into(), i64::from(n).into()))).exp() };
+        Some(Self::from_poly_cr(&p, cr))
     }
 
     /// `self^q` for rational q (self > 0 required unless q is an integer
     /// or has odd denominator).  Returns `None` for negative powers of zero.
-    pub fn pow_rational(&self, q: &BigRational) -> Option<Alg> {
+    #[must_use]
+    pub fn pow_rational(&self, q: &BigRational) -> Option<Self> {
         let den = q.denom().to_u32()?;
         let num = q.numer().to_i64()?;
         if num < 0 && self.is_zero() {
@@ -496,9 +518,10 @@ impl Alg {
         Some(r.powi(num))
     }
 
-    pub fn cmp(&self, o: &Alg) -> Ordering {
+    #[must_use]
+    pub fn cmp(&self, o: &Self) -> Ordering {
         match (self, o) {
-            (Alg::Rat(a), Alg::Rat(b)) => a.cmp(b),
+            (Self::Rat(a), Self::Rat(b)) => a.cmp(b),
             _ => {
                 if self.eq_exact(o) {
                     Ordering::Equal
@@ -509,11 +532,12 @@ impl Alg {
         }
     }
 
-    pub fn eq_exact(&self, o: &Alg) -> bool {
+    #[must_use]
+    pub fn eq_exact(&self, o: &Self) -> bool {
         match (self, o) {
-            (Alg::Rat(a), Alg::Rat(b)) => a == b,
-            (Alg::Rat(_), Alg::Irr(_)) | (Alg::Irr(_), Alg::Rat(_)) => false,
-            (Alg::Irr(a), Alg::Irr(b)) => {
+            (Self::Rat(a), Self::Rat(b)) => a == b,
+            (Self::Rat(_), Self::Irr(_)) | (Self::Irr(_), Self::Rat(_)) => false,
+            (Self::Irr(a), Self::Irr(b)) => {
                 if Arc::ptr_eq(a, b) {
                     return true;
                 }
@@ -548,7 +572,8 @@ impl Alg {
     }
 
     /// cos(qπ) for rational q, exactly.
-    pub fn cos_pi(q: &BigRational) -> Alg {
+    #[must_use]
+    pub fn cos_pi(q: &BigRational) -> Self {
         let b = q.denom().to_usize().expect("denominator too large");
         let a = q.numer();
         // cos(qπ) is a root of T_b(x) - cos(aπ) = T_b(x) - (-1)^a
@@ -556,14 +581,15 @@ impl Alg {
         let s = if a.is_odd() { -1 } else { 1 };
         p[0] -= BigInt::from(s);
         let cr = CR::pi().mul(&CR::from_rational(q.clone())).cos();
-        Alg::from_poly_cr(&p, cr)
+        Self::from_poly_cr(&p, cr)
     }
 
     /// If self^2 is rational, returns it.
+    #[must_use]
     pub fn square_if_rational(&self) -> Option<BigRational> {
         match self {
-            Alg::Rat(r) => Some(r * r),
-            Alg::Irr(a) => {
+            Self::Rat(r) => Some(r * r),
+            Self::Irr(a) => {
                 // x^2 rational => poly is (multiple of) c*x^2 - d
                 if poly::degree(&a.poly) != 2 || !a.poly[1].is_zero() {
                     return None;
@@ -573,6 +599,7 @@ impl Alg {
         }
     }
 
+    #[must_use]
     pub fn to_f64_approx(&self) -> f64 {
         self.cr().approx_rational(-60).to_f64().unwrap_or(f64::NAN)
     }
@@ -581,14 +608,14 @@ impl Alg {
 impl fmt::Display for Alg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Alg::Rat(r) => {
+            Self::Rat(r) => {
                 if r.is_integer() {
                     write!(f, "{}", r.numer())
                 } else {
                     write!(f, "{}/{}", r.numer(), r.denom())
                 }
             }
-            Alg::Irr(a) => {
+            Self::Irr(a) => {
                 if let Some(sq) = self.square_if_rational() {
                     let sign = if a.cr.sign_nonzero() < 0 { "-" } else { "" };
                     if sq.is_integer() {
@@ -608,6 +635,7 @@ impl fmt::Debug for Alg {
     }
 }
 
+#[must_use]
 pub fn poly_to_string(p: &[BigInt]) -> String {
     let mut s = String::new();
     for (i, c) in p.iter().enumerate().rev() {

@@ -10,26 +10,31 @@ use num_traits::{One, Signed, Zero};
 
 pub type IPoly = Vec<BigInt>;
 
+#[must_use]
 pub fn trim(mut p: IPoly) -> IPoly {
-    while p.last().is_some_and(|c| c.is_zero()) {
+    while p.last().is_some_and(num_traits::Zero::is_zero) {
         p.pop();
     }
     p
 }
 
-pub fn degree(p: &[BigInt]) -> usize {
+#[must_use]
+pub const fn degree(p: &[BigInt]) -> usize {
     p.len().saturating_sub(1)
 }
 
+#[must_use]
 pub fn from_i64(c: &[i64]) -> IPoly {
     trim(c.iter().map(|&x| BigInt::from(x)).collect())
 }
 
+#[must_use]
 pub fn content(p: &[BigInt]) -> BigInt {
     p.iter().fold(BigInt::zero(), |g, c| g.gcd(c))
 }
 
 /// Primitive part with positive leading coefficient.
+#[must_use]
 pub fn primitive(p: &[BigInt]) -> IPoly {
     let p = trim(p.to_vec());
     if p.is_empty() {
@@ -42,14 +47,17 @@ pub fn primitive(p: &[BigInt]) -> IPoly {
     p.iter().map(|x| x / &c).collect()
 }
 
+#[must_use]
 pub fn neg_x(p: &[BigInt]) -> IPoly {
     p.iter().enumerate().map(|(i, c)| if i % 2 == 1 { -c } else { c.clone() }).collect()
 }
 
+#[must_use]
 pub fn derivative(p: &[BigInt]) -> IPoly {
     trim(p.iter().enumerate().skip(1).map(|(i, c)| c * BigInt::from(i)).collect())
 }
 
+#[must_use]
 pub fn mul(a: &[BigInt], b: &[BigInt]) -> IPoly {
     if a.is_empty() || b.is_empty() {
         return vec![];
@@ -66,17 +74,20 @@ pub fn mul(a: &[BigInt], b: &[BigInt]) -> IPoly {
     trim(r)
 }
 
+#[must_use]
 pub fn add(a: &[BigInt], b: &[BigInt]) -> IPoly {
     let n = a.len().max(b.len());
     let z = BigInt::zero();
     trim((0..n).map(|i| a.get(i).unwrap_or(&z) + b.get(i).unwrap_or(&z)).collect())
 }
 
+#[must_use]
 pub fn scale(a: &[BigInt], c: &BigInt) -> IPoly {
     trim(a.iter().map(|x| x * c).collect())
 }
 
 /// Pseudo-remainder: lc(b)^(deg a - deg b + 1) * a mod b.
+#[must_use]
 pub fn prem(a: &[BigInt], b: &[BigInt]) -> IPoly {
     if a.len() < b.len() {
         return a.to_vec();
@@ -88,7 +99,7 @@ pub fn prem(a: &[BigInt], b: &[BigInt]) -> IPoly {
     // exactly da-db+1 multiplications by lb
     for d in (db..=da).rev() {
         let lr = r[d].clone();
-        for c in r.iter_mut() {
+        for c in &mut r {
             *c *= &lb;
         }
         if !lr.is_zero() {
@@ -102,6 +113,7 @@ pub fn prem(a: &[BigInt], b: &[BigInt]) -> IPoly {
 
 /// Exact division over Q of integer polynomials where the quotient is known to
 /// have rational coefficients; returns the primitive part of the quotient.
+#[must_use]
 pub fn div_exact_primitive(a: &[BigInt], b: &[BigInt]) -> IPoly {
     // long division over Q
     let mut r: Vec<BigRational> = a.iter().map(|c| BigRational::from_integer(c.clone())).collect();
@@ -122,12 +134,14 @@ pub fn div_exact_primitive(a: &[BigInt], b: &[BigInt]) -> IPoly {
     rat_to_primitive(&q)
 }
 
+#[must_use]
 pub fn rat_to_primitive(q: &[BigRational]) -> IPoly {
     let l = q.iter().fold(BigInt::one(), |l, c| l.lcm(c.denom()));
     primitive(&q.iter().map(|c| (c * BigRational::from_integer(l.clone())).to_integer()).collect::<Vec<_>>())
 }
 
 /// Primitive gcd over Z[x] (primitive PRS).
+#[must_use]
 pub fn gcd(a: &[BigInt], b: &[BigInt]) -> IPoly {
     let mut a = primitive(a);
     let mut b = primitive(b);
@@ -143,6 +157,7 @@ pub fn gcd(a: &[BigInt], b: &[BigInt]) -> IPoly {
 }
 
 /// Square-free part (primitive).
+#[must_use]
 pub fn squarefree(p: &[BigInt]) -> IPoly {
     let p = primitive(p);
     if degree(&p) <= 1 {
@@ -157,16 +172,19 @@ pub fn squarefree(p: &[BigInt]) -> IPoly {
 }
 
 /// Remove factors of x (roots at zero).
+#[must_use]
 pub fn strip_x(p: &[BigInt]) -> IPoly {
     let k = p.iter().take_while(|c| c.is_zero()).count();
     p[k..].to_vec()
 }
 
 /// Sign of p(r).
+#[must_use]
 pub fn sign_at(p: &[BigInt], r: &BigRational) -> i32 {
     crate::cr::poly_sign_at(p, r)
 }
 
+#[must_use]
 pub fn eval_int(p: &[BigInt], x: &BigInt) -> BigInt {
     let mut acc = BigInt::zero();
     for c in p.iter().rev() {
@@ -176,6 +194,7 @@ pub fn eval_int(p: &[BigInt], x: &BigInt) -> BigInt {
 }
 
 /// Sturm sequence of a square-free polynomial.
+#[must_use]
 pub fn sturm(p: &[BigInt]) -> Vec<IPoly> {
     let mut seq = vec![primitive(p), primitive(&derivative(p))];
     loop {
@@ -214,34 +233,40 @@ fn variations(signs: impl Iterator<Item = i32>) -> usize {
     v
 }
 
+#[must_use]
 pub fn sturm_var_at(seq: &[IPoly], r: &BigRational) -> usize {
     variations(seq.iter().map(|p| sign_at(p, r)))
 }
 
+#[must_use]
 pub fn sturm_var_inf(seq: &[IPoly], positive: bool) -> usize {
     variations(seq.iter().map(|p| {
         let s = if p.last().unwrap().is_positive() { 1 } else { -1 };
-        if positive || degree(p) % 2 == 0 { s } else { -s }
+        if positive || degree(p).is_multiple_of(2) { s } else { -s }
     }))
 }
 
 /// Number of distinct roots in (a, b].
+#[must_use]
 pub fn count_roots(seq: &[IPoly], a: &BigRational, b: &BigRational) -> usize {
     sturm_var_at(seq, a).saturating_sub(sturm_var_at(seq, b))
 }
 
 /// Cauchy bound: all roots have |x| < bound.
+#[must_use]
 pub fn root_bound(p: &[BigInt]) -> BigRational {
     let lc = p.last().unwrap().abs();
-    let m = p[..p.len() - 1].iter().map(|c| c.abs()).max().unwrap_or_default();
+    let m = p[..p.len() - 1].iter().map(num_traits::Signed::abs).max().unwrap_or_default();
     BigRational::new(m, lc) + BigRational::one()
 }
 
 /// Isolating intervals (lo, hi] for all real roots of square-free p.
+///
 /// Each returned interval contains exactly one root; an exact rational root r
 /// is returned as (r, r).  For lo != hi, `lo` may itself be a (neighbouring)
 /// root, but it is excluded from the half-open interval.  Sort by `hi` for
 /// root order.
+#[must_use]
 pub fn isolate_roots(p: &[BigInt]) -> Vec<(BigRational, BigRational)> {
     let p = squarefree(p);
     if degree(&p) == 0 {
@@ -275,6 +300,7 @@ pub fn isolate_roots(p: &[BigInt]) -> Vec<(BigRational, BigRational)> {
 }
 
 /// Determinant of an integer matrix (Bareiss fraction-free elimination).
+#[must_use]
 pub fn det(mut m: Vec<Vec<BigInt>>) -> BigInt {
     let n = m.len();
     if n == 0 {
@@ -303,6 +329,7 @@ pub fn det(mut m: Vec<Vec<BigInt>>) -> BigInt {
 }
 
 /// Resultant of two integer polynomials via the Sylvester matrix.
+#[must_use]
 pub fn resultant(f: &[BigInt], g: &[BigInt]) -> BigInt {
     let m = degree(f);
     let n = degree(g);
@@ -356,6 +383,7 @@ fn interpolate(vals: &[BigInt]) -> IPoly {
 }
 
 /// Polynomial whose roots include all alpha+beta for roots alpha of p, beta of q.
+#[must_use]
 pub fn sum_poly(p: &[BigInt], q: &[BigInt]) -> IPoly {
     let m = degree(p);
     let n = degree(q);
@@ -366,7 +394,7 @@ pub fn sum_poly(p: &[BigInt], q: &[BigInt]) -> IPoly {
             let lin = vec![BigInt::from(x0), BigInt::from(-1)];
             let mut acc: IPoly = vec![];
             for c in q.iter().rev() {
-                acc = add(&mul(&acc, &lin), &[c.clone()]);
+                acc = add(&mul(&acc, &lin), std::slice::from_ref(c));
             }
             resultant(p, &acc)
         })
@@ -375,6 +403,7 @@ pub fn sum_poly(p: &[BigInt], q: &[BigInt]) -> IPoly {
 }
 
 /// Polynomial whose roots include all alpha*beta (p, q must not have root 0).
+#[must_use]
 pub fn prod_poly(p: &[BigInt], q: &[BigInt]) -> IPoly {
     let m = degree(p);
     let n = degree(q);
@@ -396,6 +425,7 @@ pub fn prod_poly(p: &[BigInt], q: &[BigInt]) -> IPoly {
 }
 
 /// Polynomial whose roots include alpha^k for every root alpha of p.
+#[must_use]
 pub fn pow_poly(p: &[BigInt], k: usize) -> IPoly {
     let d = degree(p);
     let vals: Vec<BigInt> = (0..=d)
@@ -410,6 +440,7 @@ pub fn pow_poly(p: &[BigInt], k: usize) -> IPoly {
 }
 
 /// p(x^n)
+#[must_use]
 pub fn compose_pow(p: &[BigInt], n: usize) -> IPoly {
     let mut r = vec![BigInt::zero(); (p.len() - 1) * n + 1];
     for (i, c) in p.iter().enumerate() {
@@ -419,11 +450,13 @@ pub fn compose_pow(p: &[BigInt], n: usize) -> IPoly {
 }
 
 /// x^deg p(1/x)
+#[must_use]
 pub fn reverse(p: &[BigInt]) -> IPoly {
     primitive(&strip_x(&p.iter().rev().cloned().collect::<Vec<_>>()))
 }
 
-/// Chebyshev polynomial T_n.
+/// Chebyshev polynomial `T_n`.
+#[must_use]
 pub fn chebyshev_t(n: usize) -> IPoly {
     let mut a = from_i64(&[1]);
     let mut b = from_i64(&[0, 1]);

@@ -112,6 +112,7 @@ pub fn lll(b: &mut [Vec<BigInt>]) {
 /// Try to find a nonzero integer vector `c` (length `vals.len()`) with
 /// `sum c_i vals_i ≈ 0`, where `vals_i` are given as integers scaled by a
 /// common power of two.  Returns the shortest candidate found.
+#[must_use]
 pub fn integer_relation(vals: &[BigInt]) -> Option<Vec<BigInt>> {
     let n = vals.len();
     let mut basis: Vec<Vec<BigInt>> = (0..n)
@@ -123,9 +124,9 @@ pub fn integer_relation(vals: &[BigInt]) -> Option<Vec<BigInt>> {
         })
         .collect();
     lll(&mut basis);
-    let best = basis.into_iter().min_by_key(|r| r[..n].iter().map(|x| x.abs()).max().unwrap_or_default())?;
+    let best = basis.into_iter().min_by_key(|r| r[..n].iter().map(num_traits::Signed::abs).max().unwrap_or_default())?;
     let c: Vec<BigInt> = best[..n].to_vec();
-    if c.iter().all(|x| x.is_zero()) { None } else { Some(c) }
+    if c.iter().all(num_traits::Zero::is_zero) { None } else { Some(c) }
 }
 
 #[cfg(test)]

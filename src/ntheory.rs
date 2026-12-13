@@ -16,6 +16,7 @@ fn modpow(b: &BigInt, e: &BigInt, m: &BigInt) -> BigInt {
 /// Miller–Rabin. Deterministic for n < 3.3e24 with the fixed bases; beyond
 /// that it is probabilistic with negligible error (and is only used to decide
 /// how certified a logarithm generator is).
+#[must_use]
 pub fn is_probable_prime(n: &BigInt) -> bool {
     if *n < BigInt::from(2) {
         return false;
@@ -90,6 +91,7 @@ fn pollard_rho(n: &BigInt, budget: u64) -> Option<BigInt> {
 
 /// Factor |n| into primes.  Returns `(factors, complete)`; if `complete` is
 /// false, some entries are composite numbers that could not be split.
+#[must_use]
 pub fn factor(n: &BigInt) -> (BTreeMap<BigInt, u32>, bool) {
     let mut n = n.abs();
     let mut out = BTreeMap::new();
@@ -139,22 +141,20 @@ pub fn factor(n: &BigInt) -> (BTreeMap<BigInt, u32>, bool) {
         if split {
             continue;
         }
-        match pollard_rho(&m, 200_000) {
-            Some(d) => {
-                let e = &m / &d;
-                stack.push(d);
-                stack.push(e);
-            }
-            None => {
-                complete = false;
-                *out.entry(m).or_insert(0) += 1;
-            }
+        if let Some(d) = pollard_rho(&m, 200_000) {
+            let e = &m / &d;
+            stack.push(d);
+            stack.push(e);
+        } else {
+            complete = false;
+            *out.entry(m).or_insert(0) += 1;
         }
     }
     (out, complete)
 }
 
 /// Write n = f^2 * d with d squarefree (n > 0). `None` if factoring failed.
+#[must_use]
 pub fn squarefree_decompose(n: &BigInt) -> Option<(BigInt, BigInt)> {
     let (fs, complete) = factor(n);
     if !complete {
@@ -172,6 +172,7 @@ pub fn squarefree_decompose(n: &BigInt) -> Option<(BigInt, BigInt)> {
 }
 
 /// For a prime p ≡ 1 (mod 4), returns (c, d) with c^2 + d^2 = p and c > d > 0.
+#[must_use]
 pub fn two_squares(p: &BigInt) -> (BigInt, BigInt) {
     let one = BigInt::one();
     let pm1 = p - &one;
@@ -200,6 +201,7 @@ pub fn two_squares(p: &BigInt) -> (BigInt, BigInt) {
     if c > d { (c, d) } else { (d, c) }
 }
 
+#[must_use]
 pub fn small(n: &BigInt) -> Option<i64> {
     n.to_i64()
 }

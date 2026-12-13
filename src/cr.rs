@@ -111,91 +111,106 @@ fn rat_appr(r: &BigRational, p: i64) -> BigInt {
 /// Guard bits for a series with roughly `n` terms.
 fn guard(p: i64) -> i64 {
     let n = p.unsigned_abs() as i64 + 64;
-    (64 - (n as u64).leading_zeros() as i64) + 6
+    (64 - i64::from((n as u64).leading_zeros())) + 6
 }
 
 // ---------------------------------------------------------------------------
 
 impl CR {
-    fn new(kind: Kind) -> CR {
-        CR(Arc::new(Node { kind, cache: Mutex::new(None), reduced: OnceLock::new() }))
+    fn new(kind: Kind) -> Self {
+        Self(Arc::new(Node { kind, cache: Mutex::new(None), reduced: OnceLock::new() }))
     }
 
-    pub fn from_int(n: impl Into<BigInt>) -> CR {
-        CR::new(Kind::Int(n.into()))
+    pub fn from_int(n: impl Into<BigInt>) -> Self {
+        Self::new(Kind::Int(n.into()))
     }
 
-    pub fn from_rational(r: BigRational) -> CR {
+    #[must_use]
+    pub fn from_rational(r: BigRational) -> Self {
         if r.is_integer() {
-            CR::new(Kind::Int(r.to_integer()))
+            Self::new(Kind::Int(r.to_integer()))
         } else {
-            CR::new(Kind::Rational(r))
+            Self::new(Kind::Rational(r))
         }
     }
 
-    pub fn pi() -> CR {
+    pub fn pi() -> Self {
         static PI: OnceLock<CR> = OnceLock::new();
-        PI.get_or_init(|| CR::new(Kind::Pi)).clone()
+        PI.get_or_init(|| Self::new(Kind::Pi)).clone()
     }
 
-    pub fn ln2() -> CR {
+    pub fn ln2() -> Self {
         static LN2: OnceLock<CR> = OnceLock::new();
-        LN2.get_or_init(|| CR::new(Kind::Ln2)).clone()
+        LN2.get_or_init(|| Self::new(Kind::Ln2)).clone()
     }
 
-    pub fn add(&self, o: &CR) -> CR {
-        CR::new(Kind::Add(self.clone(), o.clone()))
+    #[must_use]
+    pub fn add(&self, o: &Self) -> Self {
+        Self::new(Kind::Add(self.clone(), o.clone()))
     }
-    pub fn sub(&self, o: &CR) -> CR {
+    #[must_use]
+    pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
-    pub fn neg(&self) -> CR {
-        CR::new(Kind::Neg(self.clone()))
+    #[must_use]
+    pub fn neg(&self) -> Self {
+        Self::new(Kind::Neg(self.clone()))
     }
-    pub fn mul(&self, o: &CR) -> CR {
-        CR::new(Kind::Mul(self.clone(), o.clone()))
+    #[must_use]
+    pub fn mul(&self, o: &Self) -> Self {
+        Self::new(Kind::Mul(self.clone(), o.clone()))
     }
     /// Reciprocal. Diverges (never terminates when evaluated) if `self == 0`.
-    pub fn inv(&self) -> CR {
-        CR::new(Kind::Inv(self.clone()))
+    #[must_use]
+    pub fn inv(&self) -> Self {
+        Self::new(Kind::Inv(self.clone()))
     }
-    pub fn div(&self, o: &CR) -> CR {
+    #[must_use]
+    pub fn div(&self, o: &Self) -> Self {
         self.mul(&o.inv())
     }
-    pub fn shift(&self, k: i64) -> CR {
-        CR::new(Kind::Shift(self.clone(), k))
+    #[must_use]
+    pub fn shift(&self, k: i64) -> Self {
+        Self::new(Kind::Shift(self.clone(), k))
     }
     /// Square root; requires `self >= 0`.
-    pub fn sqrt(&self) -> CR {
-        CR::new(Kind::Sqrt(self.clone()))
+    #[must_use]
+    pub fn sqrt(&self) -> Self {
+        Self::new(Kind::Sqrt(self.clone()))
     }
-    pub fn exp(&self) -> CR {
-        CR::new(Kind::Exp(self.clone()))
+    #[must_use]
+    pub fn exp(&self) -> Self {
+        Self::new(Kind::Exp(self.clone()))
     }
     /// Natural logarithm; requires `self > 0`.
-    pub fn ln(&self) -> CR {
-        CR::new(Kind::Ln(self.clone()))
+    #[must_use]
+    pub fn ln(&self) -> Self {
+        Self::new(Kind::Ln(self.clone()))
     }
-    pub fn sin(&self) -> CR {
-        CR::new(Kind::Sin(self.clone()))
+    #[must_use]
+    pub fn sin(&self) -> Self {
+        Self::new(Kind::Sin(self.clone()))
     }
-    pub fn cos(&self) -> CR {
-        CR::new(Kind::Cos(self.clone()))
+    #[must_use]
+    pub fn cos(&self) -> Self {
+        Self::new(Kind::Cos(self.clone()))
     }
-    pub fn atan(&self) -> CR {
-        CR::new(Kind::Atan(self.clone()))
+    #[must_use]
+    pub fn atan(&self) -> Self {
+        Self::new(Kind::Atan(self.clone()))
     }
 
     /// Integer power by repeated squaring.
-    pub fn powi(&self, e: i64) -> CR {
+    #[must_use]
+    pub fn powi(&self, e: i64) -> Self {
         if e < 0 {
             return self.inv().powi_u(e.unsigned_abs());
         }
         self.powi_u(e as u64)
     }
 
-    fn powi_u(&self, mut e: u64) -> CR {
-        let mut result = CR::from_int(1);
+    fn powi_u(&self, mut e: u64) -> Self {
+        let mut result = Self::from_int(1);
         let mut base = self.clone();
         let mut first = true;
         while e > 0 {
@@ -212,23 +227,24 @@ impl CR {
     }
 
     /// `self^q` for rational `q`; for non-integer `q` requires `self > 0`.
-    pub fn pow_rational(&self, q: &BigRational) -> CR {
-        if q.is_integer() {
-            if let Some(e) = q.to_integer().to_i64() {
+    #[must_use]
+    pub fn pow_rational(&self, q: &BigRational) -> Self {
+        if q.is_integer()
+            && let Some(e) = q.to_integer().to_i64() {
                 return self.powi(e);
             }
-        }
         if *q.denom() == BigInt::from(2) {
             let s = self.sqrt();
             return s.powi(q.numer().to_i64().expect("exponent too large"));
         }
-        self.ln().mul(&CR::from_rational(q.clone())).exp()
+        self.ln().mul(&Self::from_rational(q.clone())).exp()
     }
 
     /// A real root of `poly` known to be the unique root in `(lo, hi]`, with
     /// `poly(hi) != 0` (or `lo == hi`).  `lo` may itself be a (different)
     /// root, as happens for adjacent isolating intervals.
-    pub fn root(poly: Vec<BigInt>, lo: BigRational, hi: BigRational) -> CR {
+    #[must_use]
+    pub fn root(poly: Vec<BigInt>, lo: BigRational, hi: BigRational) -> Self {
         let mut s = poly_sign_at(&poly, &lo);
         if s == 0 && lo != hi {
             // The polynomial has the sign opposite to poly(hi) just right of
@@ -236,10 +252,11 @@ impl CR {
             // to the root inside the interval rather than to lo.
             s = -poly_sign_at(&poly, &hi);
         }
-        CR::new(Kind::Root(Arc::new(RootData { poly, state: Mutex::new((lo, hi, s)) })))
+        Self::new(Kind::Root(Arc::new(RootData { poly, state: Mutex::new((lo, hi, s)) })))
     }
 
     /// Returns `n` with `|self - n*2^p| < 2^p`.
+    #[must_use]
     pub fn appr(&self, p: i64) -> BigInt {
         {
             let c = self.0.cache.lock().unwrap();
@@ -262,6 +279,7 @@ impl CR {
     }
 
     /// Like `appr` but as a rational interval center `n * 2^p` (convenience).
+    #[must_use]
     pub fn approx_rational(&self, p: i64) -> BigRational {
         let n = self.appr(p);
         if p >= 0 {
@@ -274,6 +292,7 @@ impl CR {
     /// The most significant bit position: returns `m` with
     /// `2^(m-1) < |x| < 2^(m+2)`, searching down to precision `limit`.
     /// Returns `None` if `|x| < 2^(limit+1)` (roughly) — i.e. not yet found.
+    #[must_use]
     pub fn msd(&self, limit: i64) -> Option<i64> {
         let mut p: i64 = 0;
         let mut step: i64 = 16;
@@ -295,12 +314,14 @@ impl CR {
     }
 
     /// `msd` without a limit: diverges if `x == 0`.
+    #[must_use]
     pub fn msd_unbounded(&self) -> i64 {
         self.msd(i64::MIN / 4).expect("unreachable")
     }
 
     /// Sign of the number, searching down to precision `limit`; `None` if
     /// `|x|` could not be separated from zero at that precision.
+    #[must_use]
     pub fn sign_limited(&self, limit: i64) -> Option<i32> {
         self.msd(limit)?;
         // msd found means |appr| >= 2 at that precision, so the sign is that of appr.
@@ -315,6 +336,7 @@ impl CR {
     }
 
     /// Sign of a number known to be non-zero (diverges if it is zero).
+    #[must_use]
     pub fn sign_nonzero(&self) -> i32 {
         self.sign_limited(i64::MIN / 4).unwrap()
     }
@@ -340,15 +362,13 @@ impl CR {
         }
     }
 
-    fn eval_exp(&self, x: &CR, p: i64) -> BigInt {
+    fn eval_exp(&self, x: &Self, p: i64) -> BigInt {
         let red = self.0.reduced.get_or_init(|| {
             let a = x.appr(-4);
             let xf = a.to_f64().unwrap_or(f64::INFINITY) / 16.0;
-            if !xf.is_finite() || xf.abs() > 1e15 {
-                panic!("exp argument too large");
-            }
+            assert!(!(!xf.is_finite() || xf.abs() > 1e15), "exp argument too large");
             let k = (xf / std::f64::consts::LN_2).round() as i64;
-            let y = x.sub(&CR::ln2().mul(&CR::from_int(k)));
+            let y = x.sub(&Self::ln2().mul(&Self::from_int(k)));
             Reduced::Exp(k, y)
         });
         let Reduced::Exp(k, y) = red else { unreachable!() };
@@ -375,21 +395,19 @@ impl CR {
         shift_round(&sum, -g)
     }
 
-    fn eval_ln(&self, x: &CR, p: i64) -> BigInt {
+    fn eval_ln(&self, x: &Self, p: i64) -> BigInt {
         let red = self.0.reduced.get_or_init(|| {
             let m = x.msd_unbounded();
             let a = x.appr(m - 4);
-            if !a.is_positive() {
-                panic!("logarithm of a non-positive number");
-            }
+            assert!(a.is_positive(), "logarithm of a non-positive number");
             let k = bitlen(&a) + (m - 4) - 1;
             let u = x.shift(-k);
-            let one = CR::from_int(1);
+            let one = Self::from_int(1);
             let z = u.sub(&one).mul(&u.add(&one).inv());
             Reduced::Ln(k, z)
         });
         let Reduced::Ln(k, z) = red else { unreachable!() };
-        let kbits = 64 - (k.unsigned_abs()).leading_zeros() as i64;
+        let kbits = 64 - i64::from((k.unsigned_abs()).leading_zeros());
         let g = guard(p) + 2;
         let w = p - g;
         let zz = z.appr(w);
@@ -409,24 +427,24 @@ impl CR {
         }
         let mut total = sum * 2;
         if *k != 0 {
-            let kl = CR::ln2().appr(w - kbits) * BigInt::from(*k);
+            let kl = Self::ln2().appr(w - kbits) * BigInt::from(*k);
             total += shift_round(&kl, -kbits);
         }
         shift_round(&total, -g)
     }
 
-    fn trig_reduce(&self, x: &CR) -> &Reduced {
+    fn trig_reduce(&self, x: &Self) -> &Reduced {
         self.0.reduced.get_or_init(|| {
             // k = round(x / (π/2)) computed exactly with big integers
-            let q = x.mul(&CR::pi().inv()).shift(1);
+            let q = x.mul(&Self::pi().inv()).shift(1);
             let k = shift_round(&q.appr(-4), -4);
-            let y = x.sub(&CR::pi().shift(-1).mul(&CR::from_int(k.clone())));
+            let y = x.sub(&Self::pi().shift(-1).mul(&Self::from_int(k.clone())));
             let k4 = num_integer::Integer::mod_floor(&k, &BigInt::from(4)).to_i64().unwrap();
             Reduced::Trig(k4, y)
         })
     }
 
-    fn eval_trig(&self, x: &CR, p: i64, is_sin: bool) -> BigInt {
+    fn eval_trig(&self, x: &Self, p: i64, is_sin: bool) -> BigInt {
         let Reduced::Trig(k, y) = self.trig_reduce(x) else { unreachable!() };
         let k = k.rem_euclid(4);
         // sin(y + k pi/2), cos(y + k pi/2)
@@ -447,7 +465,7 @@ impl CR {
         let w = p - g;
         let yy = y.appr(w);
         let y2 = shift_round(&(&yy * &yy), w);
-        let (mut term, mut n) = if use_sin { (yy.clone(), 1u64) } else { (pow2(-w), 0u64) };
+        let (mut term, mut n) = if use_sin { (yy, 1u64) } else { (pow2(-w), 0u64) };
         let mut sum = BigInt::zero();
         let mut sign_pos = true;
         loop {
@@ -468,7 +486,7 @@ impl CR {
         if negate { -r } else { r }
     }
 
-    fn eval_atan(&self, x: &CR, p: i64) -> BigInt {
+    fn eval_atan(&self, x: &Self, p: i64) -> BigInt {
         let red = self.0.reduced.get_or_init(|| {
             let a = x.appr(-4);
             let (off, t) = if a > BigInt::from(16) {
@@ -479,8 +497,8 @@ impl CR {
                 (0, x.clone())
             };
             // two halvings: atan t = 2 atan(t / (1 + sqrt(1+t^2)))
-            let one = CR::from_int(1);
-            let h = |t: &CR| t.mul(&one.add(&one.add(&t.mul(t)).sqrt()).inv());
+            let one = Self::from_int(1);
+            let h = |t: &Self| t.mul(&one.add(&one.add(&t.mul(t)).sqrt()).inv());
             Reduced::Atan(off, h(&h(&t)))
         });
         let Reduced::Atan(off, y) = red else { unreachable!() };
@@ -496,7 +514,7 @@ impl CR {
             if t.is_zero() {
                 break;
             }
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 sum += t;
             } else {
                 sum -= t;
@@ -507,7 +525,7 @@ impl CR {
         let mut total = sum * 4;
         if *off != 0 {
             // pi/2 at precision w: appr of pi at precision w+1
-            let hp = CR::pi().appr(w + 1);
+            let hp = Self::pi().appr(w + 1);
             if *off > 0 {
                 total += hp;
             } else {
@@ -561,9 +579,7 @@ fn eval_sqrt(x: &CR, p: i64) -> BigInt {
         q -= 1;
     }
     let a = x.appr(q);
-    if a.is_negative() {
-        panic!("square root of a negative number");
-    }
+    assert!(!a.is_negative(), "square root of a negative number");
     let shift = q - 2 * p + 4;
     debug_assert!(shift >= 0);
     let n: BigInt = a << (shift as usize);
@@ -583,7 +599,7 @@ fn atan_inv(n: u64, w: i64) -> BigInt {
         if t.is_zero() {
             break;
         }
-        if k % 2 == 0 {
+        if k.is_multiple_of(2) {
             sum += t;
         } else {
             sum -= t;

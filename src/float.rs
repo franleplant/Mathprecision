@@ -6,6 +6,7 @@ use num_rational::BigRational;
 use num_traits::{One, Signed, Zero};
 
 /// Round `n / d` (d > 0) to the nearest integer, ties to even.
+#[must_use]
 pub fn div_round_half_even(n: &BigInt, d: &BigInt) -> BigInt {
     let (q, r) = n.div_mod_floor(d);
     let twice: BigInt = &r * BigInt::from(2);
@@ -22,6 +23,7 @@ pub fn div_round_half_even(n: &BigInt, d: &BigInt) -> BigInt {
     }
 }
 
+#[must_use]
 pub fn round_half_even(r: &BigRational) -> BigInt {
     div_round_half_even(r.numer(), r.denom())
 }
@@ -58,6 +60,7 @@ fn compose(neg: bool, q: &BigInt, e: i64) -> f64 {
 }
 
 /// Correctly rounded (nearest, ties to even) value of `n / d`.
+#[must_use]
 pub fn rational_to_f64(r: &BigRational) -> f64 {
     let neg = r.is_negative();
     let n = r.numer().abs();
@@ -91,6 +94,7 @@ pub fn rational_to_f64(r: &BigRational) -> f64 {
 }
 
 /// Correctly rounded value of `m * 2^e`.
+#[must_use]
 pub fn dyadic_to_f64(m: &BigInt, e: i64) -> f64 {
     if e >= 0 {
         rational_to_f64(&BigRational::from_integer(m << (e as usize)))
@@ -100,6 +104,7 @@ pub fn dyadic_to_f64(m: &BigInt, e: i64) -> f64 {
 }
 
 /// Format the integer `n` as a decimal with `digits` digits after the point.
+#[must_use]
 pub fn format_scaled(n: &BigInt, digits: usize) -> String {
     let neg = n.is_negative();
     let s = n.abs().to_string();

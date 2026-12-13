@@ -19,7 +19,7 @@ fn trim(mut a: P) -> P {
 }
 
 fn mulmod(a: u64, b: u64, p: u64) -> u64 {
-    ((a as u128 * b as u128) % p as u128) as u64
+    ((u128::from(a) * u128::from(b)) % u128::from(p)) as u64
 }
 
 fn inv(a: u64, p: u64) -> u64 {
@@ -132,13 +132,13 @@ fn compose_pow(h: &P, f: &P, p: u64) -> P {
     result
 }
 
-/// Degrees of the irreducible factors of square-free `f` over F_p.
+/// Degrees of the irreducible factors of square-free `f` over `F_p`.
 fn ddf(f: &P, p: u64) -> Vec<usize> {
     let mut f = f.clone();
     let mut out = vec![];
     let mut h = powmod_x(1, &f, p); // x
     let mut i = 0;
-    while f.len() - 1 >= 2 * (i + 1) {
+    while f.len() > 2 * (i + 1) {
         i += 1;
         h = compose_pow(&h, &f, p);
         // h - x
@@ -181,6 +181,7 @@ const PRIMES: [u64; 24] = [
 
 /// Possible degrees (between 1 and deg f - 1) of a nontrivial factor of the
 /// square-free integer polynomial `f` over Z.  Empty means irreducible.
+#[must_use]
 pub fn possible_factor_degrees(f: &[BigInt]) -> BTreeSet<usize> {
     let d = f.len() - 1;
     let mut possible: BTreeSet<usize> = (1..d).collect();
