@@ -92,3 +92,44 @@ fn random_laws_hold_exactly() {
         assert_eq!(a.exp() * (-&a).exp(), Real::one());
     }
 }
+
+fn trig_leaf(rng: &mut Rng) -> (Real, f64) {
+    match rng.below(6) {
+        0 => {
+            let n = rng.below(7) as i64 - 3;
+            let d = rng.below(4) as i64 + 1;
+            (Real::rational(n, d), n as f64 / d as f64)
+        }
+        1 => {
+            let n = rng.below(5) as i64 - 2;
+            let d = rng.below(6) as i64 + 1;
+            (Real::pi() * Real::rational(n, d), std::f64::consts::PI * n as f64 / d as f64)
+        }
+        2 => (Real::from(2).sqrt().unwrap(), 2f64.sqrt()),
+        3 => (Real::from(2).ln().unwrap(), 2f64.ln()),
+        4 => (Real::e(), std::f64::consts::E),
+        _ => (Real::one(), 1.0),
+    }
+}
+
+#[cfg_attr(test, test)]
+#[allow(dead_code)]
+fn random_trig_identities() {
+    let mut rng = Rng(777);
+    for _ in 0..60 {
+        let (a, fa) = trig_leaf(&mut rng);
+        let (b, fb) = trig_leaf(&mut rng);
+        let (sa, ca, sb, cb) = (a.sin(), a.cos(), b.sin(), b.cos());
+        assert!((sa.to_f64() - fa.sin()).abs() < 1e-12 && (cb.to_f64() - fb.cos()).abs() < 1e-12);
+        assert_eq!(&sa * &sa + &ca * &ca, Real::one(), "a={a:?}");
+        let s = &a + &b;
+        assert_eq!(s.sin(), &sa * &cb + &ca * &sb, "a={a:?} b={b:?}");
+        assert_eq!(s.cos(), &ca * &cb - &sa * &sb, "a={a:?} b={b:?}");
+        let two_a = &a * Real::from(2);
+        assert_eq!(two_a.cos(), Real::one() - Real::from(2) * &sa * &sa, "a={a:?}");
+        // ordering agrees with floating point when clearly separated
+        if (fa.sin() - fb.cos()).abs() > 1e-9 {
+            assert_eq!(sa.partial_cmp(&cb), fa.sin().partial_cmp(&fb.cos()));
+        }
+    }
+}

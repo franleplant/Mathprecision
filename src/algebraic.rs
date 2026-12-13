@@ -39,23 +39,105 @@ fn rat(n: i64) -> BigRational {
 
 /// Simplest rational (smallest denominator) in the closed interval [lo, hi].
 pub fn simplest_between(lo: &BigRational, hi: &BigRational) -> BigRational {
+    simplest_between_bounded(lo, hi, None).expect("unbounded search always succeeds")
+}
+
+/// The simplest rational in `[lo, hi]`, or `None` if its denominator would exceed
+/// `max_den`. Iterative continued-fraction walk on integer pairs (no gcds).
+pub fn simplest_between_bounded(lo: &BigRational, hi: &BigRational, max_den: Option<&BigInt>) -> Option<BigRational> {
     debug_assert!(lo <= hi);
     if !lo.is_positive() && !hi.is_negative() {
-        return BigRational::zero();
+        return Some(BigRational::zero());
     }
     if hi.is_negative() {
-        return -simplest_between(&-hi, &-lo);
+        return simplest_between_bounded(&-hi, &-lo, max_den).map(|r| -r);
     }
-    let f = lo.floor();
-    if f == *lo {
-        return lo.clone();
+    // 0 < lo <= hi. Interval [a/b, c/d].
+    let (mut a, mut b) = (lo.numer().clone(), lo.denom().clone());
+    let (mut c, mut d) = (hi.numer().clone(), hi.denom().clone());
+    // Convergents p/q of the terms collected so far.
+    let (mut p0, mut q0) = (BigInt::zero(), BigInt::one());
+    let (mut p1, mut q1) = (BigInt::one(), BigInt::zero());
+    loop {
+        let (f, r) = a.div_mod_floor(&b);
+        let last = if r.is_zero() {
+            Some(f.clone())
+        } else if (&f + 1u32) * &d <= c {
+            Some(&f + 1u32)
+        } else {
+            None
+        };
+        let t = last.clone().unwrap_or_else(|| f.clone());
+        let p2 = &t * &p1 + &p0;
+        let q2 = &t * &q1 + &q0;
+        if let Some(m) = max_den {
+            if q2 > *m {
+                return None;
+            }
+        }
+        if last.is_some() {
+            return Some(BigRational::new(p2, q2));
+        }
+        p0 = std::mem::replace(&mut p1, p2);
+        q0 = std::mem::replace(&mut q1, q2);
+        // new interval: [d/(c - f d), b/(a - f b)]
+        let na = d.clone();
+        let nb = &c - &f * &d;
+        let nc = b.clone();
+        let nd = r;
+        a = na;
+        b = nb;
+        c = nc;
+        d = nd;
     }
-    let f1 = &f + BigRational::one();
-    if f1 <= *hi {
-        return f1;
+}
+
+/// For a quadratic irrational: `(r, q)` with `x = r + t`, `t^2 = q`.
+fn quad_parts(x: &AlgNum) -> Option<(BigRational, BigRational)> {
+    if x.poly.len() != 3 {
+        return None;
     }
-    let inner = simplest_between(&(BigRational::one() / (hi - &f)), &(BigRational::one() / (lo - &f)));
-    f + BigRational::one() / inner
+    let (c, b, a) = (&x.poly[0], &x.poly[1], &x.poly[2]);
+    let r = BigRational::new(-b.clone(), a * 2);
+    let q = BigRational::new(b * b - a * c * 4, a * a * 4);
+    Some((r, q))
+}
+
+fn rational_sqrt(q: &BigRational) -> Option<BigRational> {
+    if q.is_negative() {
+        return None;
+    }
+    let (n, d) = (q.numer().sqrt(), q.denom().sqrt());
+    (&n * &n == *q.numer() && &d * &d == *q.denom()).then(|| BigRational::new(n, d))
+}
+
+/// Two quadratic irrationals in the same field: `x = r1 + s1·t`, `y = r2 + t`
+/// with `t = y - r2`, `t^2 = q`.  Returns `((r1, s1), (r2, q, sign t))`.
+fn quad_pair(x: &AlgNum, y: &AlgNum) -> Option<((BigRational, BigRational), (BigRational, BigRational, i32))> {
+    let (r1, q1) = quad_parts(x)?;
+    let (r2, q2) = quad_parts(y)?;
+    let s = rational_sqrt(&(&q1 / &q2))?;
+    // signs of t1 = x - r1 and t2 = y - r2 (both nonzero: x, y irrational)
+    let sg1 = x.cr.sub(&CR::from_rational(r1.clone())).sign_nonzero();
+    let sg2 = y.cr.sub(&CR::from_rational(r2.clone())).sign_nonzero();
+    let s1 = if sg1 == sg2 { s } else { -s };
+    Some(((r1, s1), (r2, q2, sg2)))
+}
+
+/// The number `c0 + c1·t` with `t = sg·√q` irrational.
+fn from_quad(c0: BigRational, c1: BigRational, q: BigRational, sg: i32) -> Alg {
+    if c1.is_zero() {
+        return Alg::Rat(c0);
+    }
+    // a shallow approximation (keeps CR trees from growing with repeated arithmetic)
+    let c1s = if sg < 0 { -c1.clone() } else { c1.clone() };
+    let cr = CR::from_rational(c0.clone()).add(&CR::from_rational(c1s).mul(&CR::from_rational(q.clone()).sqrt()));
+    // (X - c0)^2 = c1^2 q
+    let k = &c1 * &c1 * &q;
+    let coeffs = [&c0 * &c0 - &k, -(&c0 * BigRational::from_integer(BigInt::from(2))), BigRational::one()];
+    let l = coeffs.iter().fold(BigInt::one(), |acc, c| acc.lcm(c.denom()));
+    let p: IPoly = coeffs.iter().map(|c| (c * BigRational::from_integer(l.clone())).to_integer()).collect();
+    Alg::Irr(Arc::new(AlgNum { poly: poly::primitive(&p), cr, sturm: OnceLock::new(), iso: OnceLock::new() }))
 }
 
 fn dyadic(a: &BigInt, p: i64) -> BigRational {
@@ -158,8 +240,8 @@ impl Alg {
         let a = n.cr.appr(prec);
         let lo = dyadic(&(&a - 1), prec);
         let hi = dyadic(&(&a + 1), prec);
-        let c = simplest_between(&lo, &hi);
-        if *c.denom() <= lc && poly::sign_at(&n.poly, &c) == 0 {
+        let c = simplest_between_bounded(&lo, &hi, Some(&lc));
+        if let Some(c) = c.filter(|c| poly::sign_at(&n.poly, c) == 0) {
             // c is a root in an interval of width < 1/lc^2 that contains x.
             // x is either c or another root; decide with the isolating interval.
             let (ilo, ihi) = n.isolating_interval().clone();
@@ -257,6 +339,9 @@ impl Alg {
         match (self, o) {
             (Alg::Rat(a), Alg::Rat(b)) => Alg::Rat(a + b),
             (Alg::Rat(r), x) | (x, Alg::Rat(r)) if r.is_zero() => x.clone(),
+            (Alg::Irr(x), Alg::Irr(y)) if let Some(((r1, s1), (r2, q, sg))) = quad_pair(x, y) => {
+                from_quad(&r1 + &r2, &s1 + BigRational::one(), q, sg)
+            }
             (Alg::Irr(_), Alg::Irr(_)) if self.eq_exact(&o.neg()) => Alg::zero(),
             (Alg::Irr(_), Alg::Irr(_)) if self.eq_exact(o) => self.mul(&Alg::from_int(2)),
             _ => {
@@ -275,6 +360,12 @@ impl Alg {
             (Alg::Rat(a), Alg::Rat(b)) => Alg::Rat(a * b),
             (Alg::Rat(r), _) | (_, Alg::Rat(r)) if r.is_zero() => Alg::zero(),
             (Alg::Rat(r), x) | (x, Alg::Rat(r)) if r.is_one() => x.clone(),
+            (Alg::Irr(x), Alg::Irr(y)) if let Some(((r1, s1), (r2, q, sg))) = quad_pair(x, y) => {
+                // (r1 + s1 t)(r2 + t), t^2 = q   (t = y - r2)
+                let c0 = &r1 * &r2 + &s1 * &q;
+                let c1 = &r1 + &s1 * &r2;
+                from_quad(c0, c1, q, sg)
+            }
             (Alg::Irr(x), Alg::Irr(y)) if Arc::ptr_eq(x, y) => self.powi(2),
             (Alg::Rat(r), Alg::Irr(x)) | (Alg::Irr(x), Alg::Rat(r)) => {
                 // scale: roots of p(x/r): coefficients p_i * v^i * u^(d-i) for r = u/v

@@ -84,19 +84,6 @@ struct Angle {
     g_id: GenId,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum ARef {
-    Pi,
-    Angle(usize),
-    Gen(GenId),
-}
-
-struct ARow {
-    pivot: Key,
-    vec: BTreeMap<Key, BigRational>,
-    combo: BTreeMap<ARef, BigRational>,
-}
-
 pub struct GenInfo {
     pub id: GenId,
     pub kind: GenKind,
@@ -109,18 +96,14 @@ pub struct GenInfo {
 
 type Key = (Monomial, BigInt); // (monomial, d): coefficient of monomial * sqrt(d)
 
-struct Row {
-    pivot: Key,
-    vec: BTreeMap<Key, BigRational>,
-    combo: BTreeMap<GenId, BigRational>,
-}
-
 #[derive(Default)]
 struct Registry {
     gens: Vec<Arc<GenInfo>>,
-    rows: Vec<Row>,
+    /// exp generator for each coordinate key
+    exps: BTreeMap<Key, GenId>,
     angles: Vec<Angle>,
-    arows: Vec<ARow>,
+    /// angle index for each coordinate key
+    angle_keys: BTreeMap<Key, usize>,
 }
 
 fn reg() -> &'static Mutex<Registry> {
@@ -142,41 +125,11 @@ impl Registry {
         self.gens.push(Arc::new(GenInfo { id, kind, cr, certified, positive }));
         id
     }
-    /// Add the witness row of a log-type generator (witness = the generator itself).
-    fn add_log_row(&mut self, g: GenId) {
-        let key: Key = (Monomial::generator(g), BigInt::one());
-        let mut vec = BTreeMap::new();
-        vec.insert(key.clone(), BigRational::one());
-        let mut combo = BTreeMap::new();
-        combo.insert(g, BigRational::one());
-        self.rows.push(Row { pivot: key, vec, combo });
-    }
     fn pi_id(&mut self) -> GenId {
         if let Some(g) = self.gens.iter().find(|g| matches!(g.kind, GenKind::Pi)) {
             return g.id;
         }
         self.push(GenKind::Pi, CR::pi(), true, true)
-    }
-    fn ensure_pi_arow(&mut self) {
-        if self.arows.is_empty() {
-            let pi = self.pi_id();
-            let key: Key = (Monomial::generator(pi), BigInt::one());
-            let mut vec = BTreeMap::new();
-            vec.insert(key.clone(), BigRational::one());
-            let mut combo = BTreeMap::new();
-            combo.insert(ARef::Pi, BigRational::one());
-            self.arows.push(ARow { pivot: key, vec, combo });
-        }
-    }
-    /// Angle row for a generator that *is* an angle (GaussArg, AtanOf).
-    fn add_angle_gen_row(&mut self, g: GenId) {
-        self.ensure_pi_arow();
-        let key: Key = (Monomial::generator(g), BigInt::one());
-        let mut vec = BTreeMap::new();
-        vec.insert(key.clone(), BigRational::one());
-        let mut combo = BTreeMap::new();
-        combo.insert(ARef::Gen(g), BigRational::one());
-        self.arows.push(ARow { pivot: key, vec, combo });
     }
     fn tan_cr(&self, theta: &Poly, n: u32) -> CR {
         let half = self.poly_cr(theta).mul(&CR::from_rational(BigRational::new(1.into(), (2 * n as i64).into())));
@@ -225,7 +178,6 @@ fn log_int(n: &BigInt, prime: bool) -> GenId {
         return g.id;
     }
     let id = r.push(GenKind::LogInt(n.clone()), CR::from_int(n.clone()).ln(), prime, true);
-    r.add_log_row(id);
     id
 }
 
@@ -245,7 +197,6 @@ fn log_gen(h: GenId) -> GenId {
         return g.id;
     }
     let id = r.push(GenKind::LogGen(h), cr, hi.certified, positive);
-    r.add_log_row(id);
     id
 }
 
@@ -323,74 +274,45 @@ fn coords(p: &Poly) -> Option<BTreeMap<Key, BigRational>> {
     Some(out)
 }
 
-fn coords_to_poly(v: &BTreeMap<Key, BigRational>) -> Poly {
-    let mut p = Poly::zero();
-    for ((m, d), q) in v {
-        p = p.add(&Poly::term(m.clone(), Alg::Rat(q.clone()).mul(&sqrt_alg(d))));
-    }
-    p
-}
 
-fn axpy(y: &mut BTreeMap<Key, BigRational>, a: &BigRational, x: &BTreeMap<Key, BigRational>) {
-    for (k, v) in x {
-        let e = y.entry(k.clone()).or_insert_with(BigRational::zero);
-        *e += a * v;
-        if e.is_zero() {
-            y.remove(k);
-        }
-    }
-}
 
-fn axpy_g(y: &mut BTreeMap<GenId, BigRational>, a: &BigRational, x: &BTreeMap<GenId, BigRational>) {
-    for (k, v) in x {
-        let e = y.entry(*k).or_insert_with(BigRational::zero);
-        *e += a * v;
-        if e.is_zero() {
-            y.remove(k);
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // exp and log
 
-/// Reduce `x` against the witness rows.  Returns the combination of existing
-/// generators `exp(x) = prod exp(x_g)^q_g`, creating a new certified `Exp`
-/// generator for the independent remainder if necessary.
+/// Decompose `exp(x)` over its coordinates.  Coordinates (monomial × √d) are
+/// Q-linearly independent, so each one gets its own generator `exp(m·√d)`,
+/// except a coordinate that is a single log-type generator `L` (then
+/// `exp(q·L) = arg(L)^q`).
 fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
     let p = x.as_poly()?;
-    let mut v = coords(p)?;
+    let v = coords(p)?;
     let mut r = lock();
-    let mut combo: BTreeMap<GenId, BigRational> = BTreeMap::new();
-    for row in &r.rows {
-        if let Some(c) = v.get(&row.pivot).cloned() {
-            axpy(&mut v, &-c.clone(), &row.vec);
-            axpy_g(&mut combo, &c, &row.combo);
-        }
-    }
-    if !v.is_empty() {
-        let (lead, c) = v.iter().next().map(|(k, c)| (k.clone(), c.clone())).unwrap();
-        let unit: BTreeMap<Key, BigRational> = v.iter().map(|(k, q)| (k.clone(), q / &c)).collect();
-        let rpoly = coords_to_poly(&unit);
-        let certified = rpoly.gens().iter().all(|g| r.gens[*g as usize].certified);
-        let cr = r.poly_cr(&rpoly).exp();
-        let id = r.push(GenKind::Exp(rpoly), cr, certified, true);
-        // keep the echelon form reduced
-        for row in r.rows.iter_mut() {
-            if let Some(f) = row.vec.get(&lead).cloned() {
-                axpy(&mut row.vec, &-f.clone(), &unit);
-                let mut single = BTreeMap::new();
-                single.insert(id, BigRational::one());
-                axpy_g(&mut row.combo, &-f, &single);
+    let mut out = vec![];
+    for ((m, d), q) in v {
+        if d.is_one() && m.0.len() == 1 && m.0[0].1.is_one() {
+            let g = m.0[0].0;
+            let kind = r.gens[g as usize].kind.clone();
+            if matches!(kind, GenKind::LogInt(_) | GenKind::LogGen(_) | GenKind::LogOf(_)) {
+                out.push((g, q, kind));
+                continue;
             }
         }
-        let mut combo1 = BTreeMap::new();
-        combo1.insert(id, BigRational::one());
-        r.rows.push(Row { pivot: lead, vec: unit, combo: combo1 });
-        let e = combo.entry(id).or_insert_with(BigRational::zero);
-        *e += c;
+        let key: Key = (m, d);
+        let id = match r.exps.get(&key) {
+            Some(id) => *id,
+            None => {
+                let theta = Poly::term(key.0.clone(), sqrt_alg(&key.1));
+                let certified = theta.gens().iter().all(|g| r.gens[*g as usize].certified);
+                let cr = r.poly_cr(&theta).exp();
+                let id = r.push(GenKind::Exp(theta), cr, certified, true);
+                r.exps.insert(key, id);
+                id
+            }
+        };
+        out.push((id, q, GenKind::Exp(Poly::zero())));
     }
-    Some(combo.into_iter().map(|(g, q)| (g, q, r.gens[g as usize].kind.clone())).collect())
+    Some(out)
 }
 
 /// `S^q` for positive `S` and rational `q`.
@@ -564,7 +486,6 @@ fn log_of(s: &Frac, cr: CR) -> GenId {
         }
     }
     let id = r.push(GenKind::LogOf(s.clone()), cr, false, positive);
-    r.add_log_row(id);
     id
 }
 
@@ -764,83 +685,72 @@ enum Factor {
     Atan { x: Frac, q: BigRational },
 }
 
-/// Reduce an angle against the angle table; returns the factors of e^{ix}.
+/// Decompose the angle `x` over its coordinates; returns the factors of e^{ix}.
+/// Each coordinate (monomial × √d) is its own angle, except π and the
+/// generators that are themselves angles (Gaussian-prime arguments, atan).
 fn trig_reduce(x: &Frac) -> Option<Vec<Factor>> {
     let p = x.as_poly()?;
-    let mut v = coords(p)?;
+    let v = coords(p)?;
     // multiple-angle expansions have degree ~ numerator * denominator; keep them small
-    if v.values().any(|q| q.numer().bits() + q.denom().bits() > 24) {
+    if v.values().any(|q| q.numer().bits() > 12 || q.denom().bits() > 7) {
         return None;
     }
     let mut r = lock();
-    r.ensure_pi_arow();
-    let mut combo: BTreeMap<ARef, BigRational> = BTreeMap::new();
-    for row in &r.arows {
-        if let Some(c) = v.get(&row.pivot).cloned() {
-            axpy(&mut v, &-c.clone(), &row.vec);
-            for (k, q) in &row.combo {
-                let e = combo.entry(*k).or_insert_with(BigRational::zero);
-                *e += &c * q;
-                if e.is_zero() {
-                    combo.remove(k);
-                }
-            }
-        }
-    }
-    if !v.is_empty() {
-        let (lead, c) = v.iter().next().map(|(k, c)| (k.clone(), c.clone())).unwrap();
-        let unit: BTreeMap<Key, BigRational> = v.iter().map(|(k, q)| (k.clone(), q / &c)).collect();
-        let theta = coords_to_poly(&unit);
-        let certified = theta.gens().iter().all(|g| r.gens[*g as usize].certified);
-        let idx = r.angles.len();
-        let cr = r.tan_cr(&theta, 1);
-        let g_id = r.push(GenKind::Tan { angle: idx, n: 1 }, cr, certified, false);
-        r.angles.push(Angle { theta, n: 1, g_id });
-        for row in r.arows.iter_mut() {
-            if let Some(f) = row.vec.get(&lead).cloned() {
-                axpy(&mut row.vec, &-f.clone(), &unit);
-                let e = row.combo.entry(ARef::Angle(idx)).or_insert_with(BigRational::zero);
-                *e -= f;
-            }
-        }
-        let mut combo1 = BTreeMap::new();
-        combo1.insert(ARef::Angle(idx), BigRational::one());
-        r.arows.push(ARow { pivot: lead, vec: unit, combo: combo1 });
-        *combo.entry(ARef::Angle(idx)).or_insert_with(BigRational::zero) += c;
-    }
     let mut out = vec![];
-    for (k, q) in combo {
-        match k {
-            ARef::Pi => out.push(Factor::Pi(q)),
-            ARef::Angle(a) => {
-                // need n with n*q integer
-                let b = q.denom().to_u32()?;
-                if q.numer().bits() > 12 || b > 64 {
-                    return None;
+    for ((m, d), q) in v {
+        if d.is_one() && m.0.len() == 1 && m.0[0].1.is_one() {
+            let g = m.0[0].0;
+            match &r.gens[g as usize].kind {
+                GenKind::Pi => {
+                    out.push(Factor::Pi(q));
+                    continue;
                 }
-                let n = r.angles[a].n;
-                if n % b != 0 {
-                    let n2 = num_integer::Integer::lcm(&n, &b);
-                    let theta = r.angles[a].theta.clone();
-                    let certified = r.gens[r.angles[a].g_id as usize].certified;
-                    let cr = r.tan_cr(&theta, n2);
-                    let g_id = r.push(GenKind::Tan { angle: a, n: n2 }, cr, certified, false);
-                    r.angles[a].n = n2;
-                    r.angles[a].g_id = g_id;
+                GenKind::GaussArg(c, dd) => {
+                    out.push(Factor::Gauss { c: c.clone(), d: dd.clone(), q, cr: r.gens[g as usize].cr.clone() });
+                    continue;
                 }
-                let n = r.angles[a].n;
-                let kk = (&q * BigRational::from_integer(BigInt::from(2 * n as i64))).to_integer().to_i64()?;
-                if kk.unsigned_abs() > 512 {
-                    return None;
+                GenKind::AtanOf(y) => {
+                    out.push(Factor::Atan { x: y.clone(), q });
+                    continue;
                 }
-                out.push(Factor::Tan { g_id: r.angles[a].g_id, k: kk });
+                _ => {}
             }
-            ARef::Gen(g) => match &r.gens[g as usize].kind {
-                GenKind::GaussArg(c, d) => out.push(Factor::Gauss { c: c.clone(), d: d.clone(), q, cr: r.gens[g as usize].cr.clone() }),
-                GenKind::AtanOf(x) => out.push(Factor::Atan { x: x.clone(), q }),
-                _ => unreachable!(),
-            },
         }
+        let key: Key = (m, d);
+        let a = match r.angle_keys.get(&key) {
+            Some(a) => *a,
+            None => {
+                let theta = Poly::term(key.0.clone(), sqrt_alg(&key.1));
+                let certified = theta.gens().iter().all(|g| r.gens[*g as usize].certified);
+                let idx = r.angles.len();
+                let cr = r.tan_cr(&theta, 1);
+                let g_id = r.push(GenKind::Tan { angle: idx, n: 1 }, cr, certified, false);
+                r.angles.push(Angle { theta, n: 1, g_id });
+                r.angle_keys.insert(key, idx);
+                idx
+            }
+        };
+        // need n with n*q integer
+        let b = q.denom().to_u32()?;
+        let n = r.angles[a].n;
+        if n % b != 0 {
+            let n2 = num_integer::Integer::lcm(&n, &b);
+            if n2 > 64 {
+                return None;
+            }
+            let theta = r.angles[a].theta.clone();
+            let certified = r.gens[r.angles[a].g_id as usize].certified;
+            let cr = r.tan_cr(&theta, n2);
+            let g_id = r.push(GenKind::Tan { angle: a, n: n2 }, cr, certified, false);
+            r.angles[a].n = n2;
+            r.angles[a].g_id = g_id;
+        }
+        let n = r.angles[a].n;
+        let kk = (&q * BigRational::from_integer(BigInt::from(2 * n as i64))).to_integer().to_i64()?;
+        if kk.unsigned_abs() > 512 {
+            return None;
+        }
+        out.push(Factor::Tan { g_id: r.angles[a].g_id, k: kk });
     }
     Some(out)
 }
@@ -921,7 +831,6 @@ fn gauss_arg(c: &BigInt, d: &BigInt) -> GenId {
     }
     let cr = CR::from_rational(BigRational::new(d.clone(), c.clone())).atan();
     let id = r.push(GenKind::GaussArg(c.clone(), d.clone()), cr, true, true);
-    r.add_angle_gen_row(id);
     id
 }
 
@@ -991,7 +900,6 @@ pub fn atan_frac(x: &Frac, result_cr: &CR) -> Frac {
     let positive = result_cr.sign_limited(-(crate::uncertified_limit() as i64)) == Some(1);
     let mut r = lock();
     let id = r.push(GenKind::AtanOf(x.clone()), result_cr.clone(), false, positive);
-    r.add_angle_gen_row(id);
     Frac::generator(id)
 }
 
