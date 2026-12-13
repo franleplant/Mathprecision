@@ -74,15 +74,15 @@ pub struct RootData {
 
 /// Number of bits of |n| (0 for 0).
 pub(crate) fn bitlen(n: &BigInt) -> i64 {
-    n.bits() as i64
+    i64::try_from(n.bits()).expect("bit length exceeds i64::MAX")
 }
 
 /// `n * 2^k`, rounded to the nearest integer (ties away from zero, irrelevant).
 pub(crate) fn shift_round(n: &BigInt, k: i64) -> BigInt {
     if k >= 0 {
-        n << (k as usize)
+        n << k
     } else {
-        let k = (-k) as usize;
+        let k = -k;
         let half = BigInt::one() << (k - 1);
         (n + half).div_floor(&(BigInt::one() << k))
     }
@@ -96,22 +96,22 @@ pub(crate) fn round_div(n: &BigInt, d: &BigInt) -> BigInt {
 }
 
 fn pow2(k: i64) -> BigInt {
-    BigInt::one() << (k as usize)
+    BigInt::one() << k
 }
 
 fn rat_appr(r: &BigRational, p: i64) -> BigInt {
     // round(r * 2^-p)
     if p <= 0 {
-        round_div(&(r.numer() << ((-p) as usize)), r.denom())
+        round_div(&(r.numer() << -p), r.denom())
     } else {
-        round_div(r.numer(), &(r.denom() << (p as usize)))
+        round_div(r.numer(), &(r.denom() << p))
     }
 }
 
 /// Guard bits for a series with roughly `n` terms.
 fn guard(p: i64) -> i64 {
-    let n = p.unsigned_abs() as i64 + 64;
-    (64 - i64::from((n as u64).leading_zeros())) + 6
+    let n = p.unsigned_abs() + 64;
+    (64 - i64::from(n.leading_zeros())) + 6
 }
 
 // ---------------------------------------------------------------------------
@@ -121,10 +121,12 @@ impl CR {
         Self(Arc::new(Node { kind, cache: Mutex::new(None), reduced: OnceLock::new() }))
     }
 
+    /// The exact integer `n`.
     pub fn from_int(n: impl Into<BigInt>) -> Self {
         Self::new(Kind::Int(n.into()))
     }
 
+    /// The exact rational `r`.
     #[must_use]
     pub fn from_rational(r: BigRational) -> Self {
         if r.is_integer() {
@@ -134,28 +136,34 @@ impl CR {
         }
     }
 
+    /// The constant pi (shared, cached node).
     pub fn pi() -> Self {
         static PI: OnceLock<CR> = OnceLock::new();
         PI.get_or_init(|| Self::new(Kind::Pi)).clone()
     }
 
+    /// The constant ln 2 (shared, cached node).
     pub fn ln2() -> Self {
         static LN2: OnceLock<CR> = OnceLock::new();
         LN2.get_or_init(|| Self::new(Kind::Ln2)).clone()
     }
 
+    /// Sum `self + o`.
     #[must_use]
     pub fn add(&self, o: &Self) -> Self {
         Self::new(Kind::Add(self.clone(), o.clone()))
     }
+    /// Difference `self - o`.
     #[must_use]
     pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
+    /// Negation `-self`.
     #[must_use]
     pub fn neg(&self) -> Self {
         Self::new(Kind::Neg(self.clone()))
     }
+    /// Product `self * o`.
     #[must_use]
     pub fn mul(&self, o: &Self) -> Self {
         Self::new(Kind::Mul(self.clone(), o.clone()))
@@ -165,10 +173,12 @@ impl CR {
     pub fn inv(&self) -> Self {
         Self::new(Kind::Inv(self.clone()))
     }
+    /// Quotient `self / o`. Diverges when evaluated if `o == 0`.
     #[must_use]
     pub fn div(&self, o: &Self) -> Self {
         self.mul(&o.inv())
     }
+    /// `self * 2^k`.
     #[must_use]
     pub fn shift(&self, k: i64) -> Self {
         Self::new(Kind::Shift(self.clone(), k))
@@ -178,6 +188,7 @@ impl CR {
     pub fn sqrt(&self) -> Self {
         Self::new(Kind::Sqrt(self.clone()))
     }
+    /// Exponential function.
     #[must_use]
     pub fn exp(&self) -> Self {
         Self::new(Kind::Exp(self.clone()))
@@ -187,14 +198,17 @@ impl CR {
     pub fn ln(&self) -> Self {
         Self::new(Kind::Ln(self.clone()))
     }
+    /// Sine.
     #[must_use]
     pub fn sin(&self) -> Self {
         Self::new(Kind::Sin(self.clone()))
     }
+    /// Cosine.
     #[must_use]
     pub fn cos(&self) -> Self {
         Self::new(Kind::Cos(self.clone()))
     }
+    /// Arctangent.
     #[must_use]
     pub fn atan(&self) -> Self {
         Self::new(Kind::Atan(self.clone()))
@@ -206,7 +220,7 @@ impl CR {
         if e < 0 {
             return self.inv().powi_u(e.unsigned_abs());
         }
-        self.powi_u(e as u64)
+        self.powi_u(e.unsigned_abs())
     }
 
     fn powi_u(&self, mut e: u64) -> Self {
@@ -227,6 +241,11 @@ impl CR {
     }
 
     /// `self^q` for rational `q`; for non-integer `q` requires `self > 0`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `q` has denominator 2 and its numerator does not fit in an
+    /// `i64`.
     #[must_use]
     pub fn pow_rational(&self, q: &BigRational) -> Self {
         if q.is_integer()
@@ -256,6 +275,12 @@ impl CR {
     }
 
     /// Returns `n` with `|self - n*2^p| < 2^p`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the node's cache mutex is poisoned, or if evaluation hits a
+    /// domain error (square root of a negative number, logarithm of a
+    /// non-positive number, exponential of a huge argument).
     #[must_use]
     pub fn appr(&self, p: i64) -> BigInt {
         {
@@ -283,7 +308,7 @@ impl CR {
     pub fn approx_rational(&self, p: i64) -> BigRational {
         let n = self.appr(p);
         if p >= 0 {
-            BigRational::from_integer(n << (p as usize))
+            BigRational::from_integer(n << p)
         } else {
             BigRational::new(n, pow2(-p))
         }
@@ -292,6 +317,10 @@ impl CR {
     /// The most significant bit position: returns `m` with
     /// `2^(m-1) < |x| < 2^(m+2)`, searching down to precision `limit`.
     /// Returns `None` if `|x| < 2^(limit+1)` (roughly) — i.e. not yet found.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`CR::appr`].
     #[must_use]
     pub fn msd(&self, limit: i64) -> Option<i64> {
         let mut p: i64 = 0;
@@ -314,6 +343,12 @@ impl CR {
     }
 
     /// `msd` without a limit: diverges if `x == 0`.
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`CR::appr`], or if `x` cannot be
+    /// separated from zero at precision `i64::MIN / 4` (for `x == 0` the
+    /// search exhausts memory long before that).
     #[must_use]
     pub fn msd_unbounded(&self) -> i64 {
         self.msd(i64::MIN / 4).expect("unreachable")
@@ -336,6 +371,10 @@ impl CR {
     }
 
     /// Sign of a number known to be non-zero (diverges if it is zero).
+    ///
+    /// # Panics
+    ///
+    /// Panics under the same conditions as [`CR::msd_unbounded`].
     #[must_use]
     pub fn sign_nonzero(&self) -> i32 {
         self.sign_limited(i64::MIN / 4).unwrap()
@@ -366,7 +405,10 @@ impl CR {
         let red = self.0.reduced.get_or_init(|| {
             let a = x.appr(-4);
             let xf = a.to_f64().unwrap_or(f64::INFINITY) / 16.0;
-            assert!(!(!xf.is_finite() || xf.abs() > 1e15), "exp argument too large");
+            assert!(xf.is_finite() && xf.abs() <= 1e15, "exp argument too large");
+            // reason: |xf| <= 1e15 (asserted above), so the rounded quotient is far
+            // inside the i64 range.
+            #[allow(clippy::cast_possible_truncation)]
             let k = (xf / std::f64::consts::LN_2).round() as i64;
             let y = x.sub(&Self::ln2().mul(&Self::from_int(k)));
             Reduced::Exp(k, y)
@@ -449,14 +491,11 @@ impl CR {
         let k = k.rem_euclid(4);
         // sin(y + k pi/2), cos(y + k pi/2)
         let (use_sin, negate) = match (is_sin, k) {
-            (true, 0) => (true, false),
-            (true, 1) => (false, false),
-            (true, 2) => (true, true),
-            (true, _) => (false, true),
-            (false, 0) => (false, false),
-            (false, 1) => (true, true),
-            (false, 2) => (false, true),
-            (false, _) => (true, false),
+            (true, 0) | (false, 3) => (true, false),
+            (true, 1) | (false, 0) => (false, false),
+            (true, 2) | (false, 1) => (true, true),
+            (true, 3) | (false, 2) => (false, true),
+            _ => unreachable!("k is reduced mod 4"),
         };
         if p >= 1 {
             return BigInt::zero();
@@ -565,14 +604,13 @@ fn eval_inv(x: &CR, p: i64) -> BigInt {
     if e >= 0 {
         round_div(&pow2(e), &a)
     } else {
-        round_div(&BigInt::one(), &(a << ((-e) as usize)))
+        round_div(&BigInt::one(), &(a << -e))
     }
 }
 
 fn eval_sqrt(x: &CR, p: i64) -> BigInt {
-    let m = match x.msd(2 * p - 2) {
-        None => return BigInt::zero(),
-        Some(m) => m,
+    let Some(m) = x.msd(2 * p - 2) else {
+        return BigInt::zero();
     };
     let mut q = (p - 3 + m.div_euclid(2)).min(m - 2);
     if (q - 2 * p + 4).rem_euclid(2) == 1 {
@@ -582,7 +620,7 @@ fn eval_sqrt(x: &CR, p: i64) -> BigInt {
     assert!(!a.is_negative(), "square root of a negative number");
     let shift = q - 2 * p + 4;
     debug_assert!(shift >= 0);
-    let n: BigInt = a << (shift as usize);
+    let n: BigInt = a << shift;
     let r = n.sqrt();
     shift_round(&r, -2)
 }

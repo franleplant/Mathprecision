@@ -15,19 +15,6 @@ fn dot(a: &[BigInt], b: &[BigInt]) -> BigInt {
 /// Reduce the rows of `b` in place (integral LLL, Cohen Alg. 2.6.7).
 /// Rows must be linearly independent.
 pub fn lll(b: &mut [Vec<BigInt>]) {
-    let n = b.len();
-    if n <= 1 {
-        return;
-    }
-    // 1-indexed internally: d[0..=n], lam[i][j] for j < i.
-    let mut d = vec![BigInt::zero(); n + 1];
-    let mut lam = vec![vec![BigInt::zero(); n + 1]; n + 1];
-    d[0] = BigInt::one();
-    d[1] = dot(&b[0], &b[0]);
-    let mut k = 2usize;
-    let mut kmax = 1usize;
-    let mut iterations = 0u64;
-
     fn red(b: &mut [Vec<BigInt>], d: &[BigInt], lam: &mut [Vec<BigInt>], k: usize, l: usize) {
         let two_l: BigInt = &lam[k][l] * BigInt::from(2);
         if two_l.abs() > d[l] {
@@ -42,12 +29,26 @@ pub fn lll(b: &mut [Vec<BigInt>]) {
             }
             let t = &q * &d[l];
             lam[k][l] -= t;
-            for i in 1..l {
-                let t = &q * &lam[l][i];
-                lam[k][i] -= t;
+            // l < k, so row l lies before row k.
+            let (lo, hi) = lam.split_at_mut(k);
+            for (x, y) in hi[0][1..l].iter_mut().zip(&lo[l][1..l]) {
+                *x -= &q * y;
             }
         }
     }
+
+    let n = b.len();
+    if n <= 1 {
+        return;
+    }
+    // 1-indexed internally: d[0..=n], lam[i][j] for j < i.
+    let mut d = vec![BigInt::zero(); n + 1];
+    let mut lam = vec![vec![BigInt::zero(); n + 1]; n + 1];
+    d[0] = BigInt::one();
+    d[1] = dot(&b[0], &b[0]);
+    let mut k = 2usize;
+    let mut kmax = 1usize;
+    let mut iterations = 0u64;
 
     while k <= n {
         iterations += 1;
@@ -78,17 +79,16 @@ pub fn lll(b: &mut [Vec<BigInt>]) {
             if lhs < rhs {
                 // SWAP(k)
                 b.swap(k - 1, k - 2);
-                for j in 1..k - 1 {
-                    let t = lam[k][j].clone();
-                    lam[k][j] = lam[k - 1][j].clone();
-                    lam[k - 1][j] = t;
+                {
+                    let (lo, hi) = lam.split_at_mut(k);
+                    hi[0][1..k - 1].swap_with_slice(&mut lo[k - 1][1..k - 1]);
                 }
                 let l = lam[k][k - 1].clone();
                 let bb = (&d[k - 2] * &d[k] + &l * &l) / &d[k - 1];
-                for i in k + 1..=kmax {
-                    let t = lam[i][k].clone();
-                    lam[i][k] = (&d[k] * &lam[i][k - 1] - &l * &t) / &d[k - 1];
-                    lam[i][k - 1] = (&bb * &t + &l * &lam[i][k]) / &d[k];
+                for row in &mut lam[k + 1..=kmax] {
+                    let t = row[k].clone();
+                    row[k] = (&d[k] * &row[k - 1] - &l * &t) / &d[k - 1];
+                    row[k - 1] = (&bb * &t + &l * &row[k]) / &d[k];
                 }
                 d[k - 1] = bb;
                 if k > 2 {
@@ -119,7 +119,7 @@ pub fn integer_relation(vals: &[BigInt]) -> Option<Vec<BigInt>> {
         .map(|i| {
             let mut row = vec![BigInt::zero(); n + 1];
             row[i] = BigInt::one();
-            row[n] = vals[i].clone();
+            row[n].clone_from(&vals[i]);
             row
         })
         .collect();
@@ -136,7 +136,7 @@ mod tests {
     fn finds_sqrt2_relation() {
         // 1, sqrt2, 2 scaled by 2^60
         let s = BigInt::from(1u64 << 60);
-        let r2 = BigInt::from(1630477228166597777u64); // sqrt2 * 2^60
+        let r2 = BigInt::from(1_630_477_228_166_597_777_u64); // sqrt2 * 2^60
         let c = integer_relation(&[s.clone(), r2, s * 2]).unwrap();
         // expect +-(2, 0, -1)
         assert!(c == vec![2.into(), 0.into(), (-1).into()] || c == vec![(-2).into(), 0.into(), 1.into()], "{c:?}");

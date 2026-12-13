@@ -25,18 +25,23 @@ use std::fmt;
 pub struct Monomial(pub Vec<(GenId, BigRational)>);
 
 impl Monomial {
+    /// The empty product `1`.
     #[must_use]
     pub const fn one() -> Self {
         Self(vec![])
     }
+    /// The monomial `g^1`.
     #[must_use]
     pub fn generator(g: GenId) -> Self {
         Self(vec![(g, BigRational::one())])
     }
+    /// True if this is the empty product `1`.
     #[must_use]
     pub const fn is_one(&self) -> bool {
         self.0.is_empty()
     }
+    /// Product of two monomials (exponents added, zero exponents dropped).
+    #[must_use]
     pub fn mul(&self, o: &Self) -> Self {
         let mut m: BTreeMap<GenId, BigRational> = self.0.iter().cloned().collect();
         for (g, e) in &o.0 {
@@ -45,6 +50,7 @@ impl Monomial {
         }
         Self(m.into_iter().filter(|(_, e)| !e.is_zero()).collect())
     }
+    /// The monomial raised to the rational power `q` (exponents scaled by `q`).
     #[must_use]
     pub fn pow(&self, q: &BigRational) -> Self {
         if q.is_zero() {
@@ -52,6 +58,7 @@ impl Monomial {
         }
         Self(self.0.iter().map(|(g, e)| (*g, e * q)).collect())
     }
+    /// The reciprocal monomial (all exponents negated).
     #[must_use]
     pub fn inv(&self) -> Self {
         self.pow(&-BigRational::one())
@@ -82,25 +89,31 @@ impl Monomial {
                     (&zero, e)
                 }
                 (Some((ga, ea)), Some((gb, eb))) => {
-                    if ga == gb {
-                        i += 1;
-                        j += 1;
-                        (ea, eb)
-                    } else if ga < gb {
-                        i += 1;
-                        (ea, &zero)
-                    } else {
-                        j += 1;
-                        (&zero, eb)
+                    match ga.cmp(gb) {
+                        Ordering::Equal => {
+                            i += 1;
+                            j += 1;
+                            (ea, eb)
+                        }
+                        Ordering::Less => {
+                            i += 1;
+                            (ea, &zero)
+                        }
+                        Ordering::Greater => {
+                            j += 1;
+                            (&zero, eb)
+                        }
                     }
                 }
             };
-            match ea.cmp(eb) {
-                Ordering::Equal => continue,
-                c => return c,
+            let c = ea.cmp(eb);
+            if c != Ordering::Equal {
+                return c;
             }
         }
     }
+    /// The exponent of generator `g` (zero if `g` does not occur).
+    #[must_use]
     pub fn exponent_of(&self, g: GenId) -> BigRational {
         self.0.iter().find(|(h, _)| *h == g).map_or_else(BigRational::zero, |(_, e)| e.clone())
     }
@@ -110,18 +123,22 @@ impl Monomial {
 /// Invariant: no zero coefficients.
 #[derive(Clone, Default)]
 pub struct Poly {
+    /// The non-zero coefficient of each monomial.
     pub terms: BTreeMap<Monomial, Alg>,
 }
 
 impl Poly {
+    /// The zero polynomial.
     #[must_use]
     pub const fn zero() -> Self {
         Self { terms: BTreeMap::new() }
     }
+    /// The constant polynomial `c`.
     #[must_use]
     pub fn constant(c: Alg) -> Self {
         Self::term(Monomial::one(), c)
     }
+    /// The single term `c·m` (the zero polynomial if `c` is zero).
     #[must_use]
     pub fn term(m: Monomial, c: Alg) -> Self {
         let mut terms = BTreeMap::new();
@@ -130,32 +147,35 @@ impl Poly {
         }
         Self { terms }
     }
+    /// The polynomial `g`.
     #[must_use]
     pub fn generator(g: GenId) -> Self {
         Self::term(Monomial::generator(g), Alg::one())
     }
+    /// True if this is the zero polynomial.
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.terms.is_empty()
     }
+    /// The value of a constant polynomial (`Some(0)` for zero), else `None`.
     #[must_use]
     pub fn as_constant(&self) -> Option<Alg> {
         if self.terms.is_empty() {
             return Some(Alg::zero());
         }
-        if self.terms.len() == 1 {
-            let (m, c) = self.terms.iter().next().unwrap();
-            if m.is_one() {
-                return Some(c.clone());
-            }
+        if self.terms.len() == 1
+            && let Some((m, c)) = self.terms.iter().next()
+            && m.is_one()
+        {
+            return Some(c.clone());
         }
         None
     }
+    /// The monomial and coefficient of a polynomial with exactly one term.
     #[must_use]
     pub fn single_term(&self) -> Option<(Monomial, Alg)> {
         if self.terms.len() == 1 {
-            let (m, c) = self.terms.iter().next().unwrap();
-            Some((m.clone(), c.clone()))
+            self.terms.iter().next().map(|(m, c)| (m.clone(), c.clone()))
         } else {
             None
         }
@@ -176,6 +196,7 @@ impl Poly {
             }
         }
     }
+    /// Sum of two polynomials.
     #[must_use]
     pub fn add(&self, o: &Self) -> Self {
         let mut r = self.clone();
@@ -184,14 +205,17 @@ impl Poly {
         }
         r
     }
+    /// Negation.
     #[must_use]
     pub fn neg(&self) -> Self {
         Self { terms: self.terms.iter().map(|(m, c)| (m.clone(), c.neg())).collect() }
     }
+    /// Difference `self - o`.
     #[must_use]
     pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
+    /// Product of two polynomials.
     #[must_use]
     pub fn mul(&self, o: &Self) -> Self {
         let mut r = Self::zero();
@@ -202,6 +226,7 @@ impl Poly {
         }
         r
     }
+    /// Product with the single term `c·m`.
     #[must_use]
     pub fn mul_term(&self, m: &Monomial, c: &Alg) -> Self {
         if c.is_zero() {
@@ -209,10 +234,12 @@ impl Poly {
         }
         Self { terms: self.terms.iter().map(|(m1, c1)| (m1.mul(m), c1.mul(c))).collect() }
     }
+    /// Product with the constant `c`.
     #[must_use]
     pub fn scale(&self, c: &Alg) -> Self {
         self.mul_term(&Monomial::one(), c)
     }
+    /// `self^e` by repeated squaring (`self^0 = 1`).
     #[must_use]
     pub fn powi(&self, e: u64) -> Self {
         let mut result = Self::constant(Alg::one());
@@ -229,12 +256,17 @@ impl Poly {
         }
         result
     }
-    /// The leading term in lexicographic order (panics on zero).
+    /// The leading term in lexicographic order.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the polynomial is zero.
     #[must_use]
     pub fn lex_leading_term(&self) -> (Monomial, Alg) {
         let (m, c) = self.terms.iter().max_by(|a, b| a.0.lex_cmp(b.0)).expect("nonzero");
         (m.clone(), c.clone())
     }
+    /// The set of generators occurring in some term.
     #[must_use]
     pub fn gens(&self) -> BTreeSet<GenId> {
         self.terms.keys().flat_map(|m| m.0.iter().map(|(g, _)| *g)).collect()
@@ -249,9 +281,11 @@ impl Poly {
     }
 }
 
-/// Exact `n`-th root of a polynomial, if it is a perfect `n`-th power
-/// (with real coefficients; even roots need a positive leading coefficient)
-/// whose generators that are not known positive keep integer exponents.
+/// Exact `n`-th root of a polynomial, if it is a perfect `n`-th power.
+///
+/// The root must have real coefficients (even roots need a positive leading
+/// coefficient), and generators that are not known positive must keep integer
+/// exponents.
 #[must_use]
 pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
     if s.is_zero() {
@@ -319,27 +353,34 @@ pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
 /// A formal quotient `num / den`, `den` formally non-zero.
 #[derive(Clone)]
 pub struct Frac {
+    /// Numerator.
     pub num: Poly,
+    /// Denominator (formally non-zero).
     pub den: Poly,
 }
 
 impl Frac {
+    /// The fraction `p / 1`.
     #[must_use]
     pub fn from_poly(p: Poly) -> Self {
         Self { num: p, den: Poly::constant(Alg::one()) }
     }
+    /// The constant `c`.
     #[must_use]
     pub fn constant(c: Alg) -> Self {
         Self::from_poly(Poly::constant(c))
     }
+    /// The integer constant `n`.
     #[must_use]
     pub fn int(n: i64) -> Self {
         Self::constant(Alg::from_int(n))
     }
+    /// The rational constant `r`.
     #[must_use]
     pub fn rational(r: BigRational) -> Self {
         Self::constant(Alg::Rat(r))
     }
+    /// The generator `g`.
     #[must_use]
     pub fn generator(g: GenId) -> Self {
         Self::from_poly(Poly::generator(g))
@@ -355,15 +396,16 @@ impl Frac {
         }
         // num = k * den for a constant k?
         if num.terms.len() == den.terms.len()
-            && num.terms.keys().eq(den.terms.keys()) {
-                // pick the cheapest coefficient pair to compute the ratio
-                let m = den.terms.iter().min_by_key(|(m, c)| (c.degree(), num.terms[*m].degree())).unwrap().0;
-                let (c1, c2) = (&num.terms[m], &den.terms[m]);
-                let k = c1.div(c2);
-                if num.formally_eq(&den.scale(&k)) {
-                    return Self::constant(k);
-                }
+            && num.terms.keys().eq(den.terms.keys())
+        {
+            // pick the cheapest coefficient pair to compute the ratio
+            let m = den.terms.iter().min_by_key(|(m, c)| (c.degree(), num.terms[*m].degree())).unwrap().0;
+            let (c1, c2) = (&num.terms[m], &den.terms[m]);
+            let k = c1.div(c2);
+            if num.formally_eq(&den.scale(&k)) {
+                return Self::constant(k);
             }
+        }
         // make the leading coefficient of den equal to 1
         let (_, lc) = den.terms.iter().next_back().unwrap();
         if !lc.is_one() {
@@ -373,10 +415,12 @@ impl Frac {
         Self { num, den }
     }
 
+    /// True if the fraction is formally zero.
     #[must_use]
     pub fn is_zero(&self) -> bool {
         self.num.is_zero()
     }
+    /// The value of a constant fraction (with trivial denominator), else `None`.
     #[must_use]
     pub fn as_constant(&self) -> Option<Alg> {
         if self.den.as_constant().is_some_and(|c| c.is_one()) { self.num.as_constant() } else { None }
@@ -386,6 +430,7 @@ impl Frac {
     pub fn as_poly(&self) -> Option<&Poly> {
         if self.den.as_constant().is_some_and(|c| c.is_one()) { Some(&self.num) } else { None }
     }
+    /// Sum of two fractions.
     #[must_use]
     pub fn add(&self, o: &Self) -> Self {
         if self.den.formally_eq(&o.den) {
@@ -393,37 +438,52 @@ impl Frac {
         }
         Self::normalize(self.num.mul(&o.den).add(&o.num.mul(&self.den)), self.den.mul(&o.den))
     }
+    /// Negation.
     #[must_use]
     pub fn neg(&self) -> Self {
         Self { num: self.num.neg(), den: self.den.clone() }
     }
+    /// Difference `self - o`.
     #[must_use]
     pub fn sub(&self, o: &Self) -> Self {
         self.add(&o.neg())
     }
+    /// Product of two fractions.
     #[must_use]
     pub fn mul(&self, o: &Self) -> Self {
         Self::normalize(self.num.mul(&o.num), self.den.mul(&o.den))
     }
+    /// Quotient `self / o`.
+    ///
+    /// # Panics
+    ///
     /// Panics if `o` is formally zero.
     #[must_use]
     pub fn div(&self, o: &Self) -> Self {
         Self::normalize(self.num.mul(&o.den), self.den.mul(&o.num))
     }
+    /// `self^e` for an integer `e` (`self^0 = 1`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `e < 0` and `self` is formally zero.
     #[must_use]
     pub fn powi(&self, e: i64) -> Self {
+        let k = e.unsigned_abs();
         if e >= 0 {
-            Self::normalize(self.num.powi(e as u64), self.den.powi(e as u64))
+            Self::normalize(self.num.powi(k), self.den.powi(k))
         } else {
-            Self::normalize(self.den.powi((-e) as u64), self.num.powi((-e) as u64))
+            Self::normalize(self.den.powi(k), self.num.powi(k))
         }
     }
+    /// The set of generators occurring in the numerator or denominator.
     #[must_use]
     pub fn gens(&self) -> BTreeSet<GenId> {
         let mut s = self.num.gens();
         s.extend(self.den.gens());
         s
     }
+    /// Formal equality (cross-multiplied; coefficients compared exactly).
     #[must_use]
     pub fn formally_eq(&self, o: &Self) -> bool {
         if self.den.formally_eq(&o.den) {

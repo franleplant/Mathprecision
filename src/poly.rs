@@ -8,8 +8,10 @@ use num_integer::Integer;
 use num_rational::BigRational;
 use num_traits::{One, Signed, Zero};
 
+/// Integer polynomial, coefficients lowest degree first, kept trimmed.
 pub type IPoly = Vec<BigInt>;
 
+/// Remove trailing zero coefficients.
 #[must_use]
 pub fn trim(mut p: IPoly) -> IPoly {
     while p.last().is_some_and(num_traits::Zero::is_zero) {
@@ -18,16 +20,19 @@ pub fn trim(mut p: IPoly) -> IPoly {
     p
 }
 
+/// Degree of `p`; the zero polynomial is given degree 0.
 #[must_use]
 pub const fn degree(p: &[BigInt]) -> usize {
     p.len().saturating_sub(1)
 }
 
+/// Build a (trimmed) polynomial from machine-integer coefficients, lowest degree first.
 #[must_use]
 pub fn from_i64(c: &[i64]) -> IPoly {
     trim(c.iter().map(|&x| BigInt::from(x)).collect())
 }
 
+/// Content: nonnegative gcd of the coefficients (0 for the zero polynomial).
 #[must_use]
 pub fn content(p: &[BigInt]) -> BigInt {
     p.iter().fold(BigInt::zero(), |g, c| g.gcd(c))
@@ -41,22 +46,25 @@ pub fn primitive(p: &[BigInt]) -> IPoly {
         return p;
     }
     let mut c = content(&p);
-    if p.last().unwrap().is_negative() {
+    if p.last().is_some_and(Signed::is_negative) {
         c = -c;
     }
     p.iter().map(|x| x / &c).collect()
 }
 
+/// p(-x).
 #[must_use]
 pub fn neg_x(p: &[BigInt]) -> IPoly {
     p.iter().enumerate().map(|(i, c)| if i % 2 == 1 { -c } else { c.clone() }).collect()
 }
 
+/// Formal derivative p'(x).
 #[must_use]
 pub fn derivative(p: &[BigInt]) -> IPoly {
     trim(p.iter().enumerate().skip(1).map(|(i, c)| c * BigInt::from(i)).collect())
 }
 
+/// Product a * b.
 #[must_use]
 pub fn mul(a: &[BigInt], b: &[BigInt]) -> IPoly {
     if a.is_empty() || b.is_empty() {
@@ -74,6 +82,7 @@ pub fn mul(a: &[BigInt], b: &[BigInt]) -> IPoly {
     trim(r)
 }
 
+/// Sum a + b.
 #[must_use]
 pub fn add(a: &[BigInt], b: &[BigInt]) -> IPoly {
     let n = a.len().max(b.len());
@@ -81,12 +90,17 @@ pub fn add(a: &[BigInt], b: &[BigInt]) -> IPoly {
     trim((0..n).map(|i| a.get(i).unwrap_or(&z) + b.get(i).unwrap_or(&z)).collect())
 }
 
+/// Scalar multiple c * a.
 #[must_use]
 pub fn scale(a: &[BigInt], c: &BigInt) -> IPoly {
     trim(a.iter().map(|x| x * c).collect())
 }
 
 /// Pseudo-remainder: lc(b)^(deg a - deg b + 1) * a mod b.
+///
+/// # Panics
+///
+/// Panics if `b` is the zero polynomial (and `a` is not shorter than `b`).
 #[must_use]
 pub fn prem(a: &[BigInt], b: &[BigInt]) -> IPoly {
     if a.len() < b.len() {
@@ -113,6 +127,10 @@ pub fn prem(a: &[BigInt], b: &[BigInt]) -> IPoly {
 
 /// Exact division over Q of integer polynomials where the quotient is known to
 /// have rational coefficients; returns the primitive part of the quotient.
+///
+/// # Panics
+///
+/// Panics if `b` is the zero polynomial.
 #[must_use]
 pub fn div_exact_primitive(a: &[BigInt], b: &[BigInt]) -> IPoly {
     // long division over Q
@@ -134,6 +152,7 @@ pub fn div_exact_primitive(a: &[BigInt], b: &[BigInt]) -> IPoly {
     rat_to_primitive(&q)
 }
 
+/// Clear denominators of a rational polynomial and return its primitive part.
 #[must_use]
 pub fn rat_to_primitive(q: &[BigRational]) -> IPoly {
     let l = q.iter().fold(BigInt::one(), |l, c| l.lcm(c.denom()));
@@ -184,6 +203,7 @@ pub fn sign_at(p: &[BigInt], r: &BigRational) -> i32 {
     crate::cr::poly_sign_at(p, r)
 }
 
+/// Evaluate p at an integer point (Horner).
 #[must_use]
 pub fn eval_int(p: &[BigInt], x: &BigInt) -> BigInt {
     let mut acc = BigInt::zero();
@@ -210,7 +230,7 @@ pub fn sturm(p: &[BigInt]) -> Vec<IPoly> {
         }
         // prem = lc(b)^k * (a mod b); Sturm needs -(a mod b) up to a positive factor.
         let k = degree(a) - degree(b) + 1;
-        let flip = !(b.last().unwrap().is_negative() && k % 2 == 1); // true if lc(b)^k > 0
+        let flip = !(b.last().is_some_and(Signed::is_negative) && k % 2 == 1); // true if lc(b)^k > 0
         let c = content(&r);
         let next: IPoly = r.iter().map(|x| if flip { -(x / &c) } else { x / &c }).collect();
         seq.push(next);
@@ -233,11 +253,18 @@ fn variations(signs: impl Iterator<Item = i32>) -> usize {
     v
 }
 
+/// Number of sign variations of a Sturm sequence at `r`.
 #[must_use]
 pub fn sturm_var_at(seq: &[IPoly], r: &BigRational) -> usize {
     variations(seq.iter().map(|p| sign_at(p, r)))
 }
 
+/// Number of sign variations of a Sturm sequence at +infinity (`positive`)
+/// or -infinity.
+///
+/// # Panics
+///
+/// Panics if `seq` contains the zero polynomial.
 #[must_use]
 pub fn sturm_var_inf(seq: &[IPoly], positive: bool) -> usize {
     variations(seq.iter().map(|p| {
@@ -253,6 +280,10 @@ pub fn count_roots(seq: &[IPoly], a: &BigRational, b: &BigRational) -> usize {
 }
 
 /// Cauchy bound: all roots have |x| < bound.
+///
+/// # Panics
+///
+/// Panics if `p` is empty or its leading (last) coefficient is zero.
 #[must_use]
 pub fn root_bound(p: &[BigInt]) -> BigRational {
     let lc = p.last().unwrap().abs();
@@ -322,7 +353,7 @@ pub fn det(mut m: Vec<Vec<BigInt>>) -> BigInt {
                 m[i][j] = v;
             }
         }
-        prev = m[k][k].clone();
+        prev.clone_from(&m[k][k]);
     }
     let d = m[n - 1][n - 1].clone();
     if sign < 0 { -d } else { d }
@@ -337,21 +368,21 @@ pub fn resultant(f: &[BigInt], g: &[BigInt]) -> BigInt {
         return BigInt::zero();
     }
     if m == 0 {
-        return f[0].pow(n as u32);
+        return num_traits::Pow::pow(&f[0], n);
     }
     if n == 0 {
-        return g[0].pow(m as u32);
+        return num_traits::Pow::pow(&g[0], m);
     }
     let size = m + n;
     let mut mat = vec![vec![BigInt::zero(); size]; size];
     for i in 0..n {
         for (j, c) in f.iter().rev().enumerate() {
-            mat[i][i + j] = c.clone();
+            mat[i][i + j].clone_from(c);
         }
     }
     for i in 0..m {
         for (j, c) in g.iter().rev().enumerate() {
-            mat[n + i][i + j] = c.clone();
+            mat[n + i][i + j].clone_from(c);
         }
     }
     det(mat)
@@ -444,7 +475,7 @@ pub fn pow_poly(p: &[BigInt], k: usize) -> IPoly {
 pub fn compose_pow(p: &[BigInt], n: usize) -> IPoly {
     let mut r = vec![BigInt::zero(); (p.len() - 1) * n + 1];
     for (i, c) in p.iter().enumerate() {
-        r[i * n] = c.clone();
+        r[i * n].clone_from(c);
     }
     r
 }

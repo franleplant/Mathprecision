@@ -1,5 +1,7 @@
 //! Distinct-degree factorization modulo small primes, used to bound the
-//! possible degrees of factors of an integer polynomial.  If `f = g h` over
+//! possible degrees of factors of an integer polynomial.
+//!
+//! If `f = g h` over
 //! `Z`, then modulo every prime `p` not dividing `lc(f)·disc(f)`, `deg g` is a
 //! sum of degrees of irreducible factors of `f mod p`.  Intersecting these
 //! subset-sum sets over several primes often proves irreducibility.
@@ -18,11 +20,14 @@ fn trim(mut a: P) -> P {
     a
 }
 
-fn mulmod(a: u64, b: u64, p: u64) -> u64 {
-    ((u128::from(a) * u128::from(b)) % u128::from(p)) as u64
+// reason: the remainder is < p <= u64::MAX, so the narrowing cast is exact
+// (and `u64::try_from` is not usable in this hot `const fn`).
+#[allow(clippy::cast_possible_truncation)]
+const fn mulmod(a: u64, b: u64, p: u64) -> u64 {
+    ((a as u128 * b as u128) % p as u128) as u64
 }
 
-fn inv(a: u64, p: u64) -> u64 {
+const fn inv(a: u64, p: u64) -> u64 {
     // Fermat
     let mut r = 1u64;
     let mut b = a % p;
@@ -174,9 +179,9 @@ fn deriv(f: &P, p: u64) -> P {
 }
 
 const PRIMES: [u64; 24] = [
-    1000003, 1000033, 1000037, 1000039, 1000081, 1000099, 1000117, 1000121, 1000133, 1000151, 1000159, 1000171, 1000183,
-    1000187, 1000193, 1000199, 1000211, 1000213, 1000231, 1000249, 1000253, 1000273,
-    1000289, 1000291,
+    1_000_003, 1_000_033, 1_000_037, 1_000_039, 1_000_081, 1_000_099, 1_000_117, 1_000_121, 1_000_133, 1_000_151, 1_000_159, 1_000_171, 1_000_183,
+    1_000_187, 1_000_193, 1_000_199, 1_000_211, 1_000_213, 1_000_231, 1_000_249, 1_000_253, 1_000_273,
+    1_000_289, 1_000_291,
 ];
 
 /// Possible degrees (between 1 and deg f - 1) of a nontrivial factor of the

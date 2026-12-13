@@ -1,5 +1,7 @@
 //! Small number-theory helpers: primality, factorization of moderately sized
-//! integers.  Factorization is only used to put logarithms of rationals and
+//! integers.
+//!
+//! Factorization is only used to put logarithms of rationals and
 //! square roots of rationals into canonical form.  When a number cannot be
 //! fully factored within budget the caller is told so and falls back to an
 //! uncertified (but still sound) representation.
@@ -39,9 +41,9 @@ pub fn is_probable_prime(n: &BigInt) -> bool {
     }
     let mut bases: Vec<BigInt> = [2u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41].iter().map(|&b| BigInt::from(b)).collect();
     // a few extra pseudo-random bases for huge n
-    let mut x = BigInt::from(0x9E3779B97F4A7C15u64);
+    let mut x = BigInt::from(0x9E37_79B9_7F4A_7C15_u64);
     for _ in 0..16 {
-        x = (&x * BigInt::from(6364136223846793005u64) + 1442695040888963407u64) % (&nm1 - 3) + 2;
+        x = (&x * BigInt::from(6_364_136_223_846_793_005_u64) + 1_442_695_040_888_963_407_u64) % (&nm1 - 3) + 2;
         bases.push(x.clone());
     }
     'outer: for a in bases {
@@ -100,7 +102,7 @@ pub fn factor(n: &BigInt) -> (BTreeMap<BigInt, u32>, bool) {
         return (out, true);
     }
     let mut p: u64 = 2;
-    while p < 10000 {
+    while p < 10_000 {
         let pb = BigInt::from(p);
         if &pb * &pb > n {
             break;
@@ -125,7 +127,9 @@ pub fn factor(n: &BigInt) -> (BTreeMap<BigInt, u32>, bool) {
         }
         // perfect power?
         let mut split = false;
-        for k in 2..=(m.bits() as u32) {
+        // a number with more than `u32::MAX` bits cannot occur in practice;
+        // saturating keeps the loop correct (it stops once the root is < 2)
+        for k in 2..=u32::try_from(m.bits()).unwrap_or(u32::MAX) {
             let r = m.nth_root(k);
             if r.pow(k) == m {
                 for _ in 0..k {
@@ -172,6 +176,12 @@ pub fn squarefree_decompose(n: &BigInt) -> Option<(BigInt, BigInt)> {
 }
 
 /// For a prime p ≡ 1 (mod 4), returns (c, d) with c^2 + d^2 = p and c > d > 0.
+///
+/// # Panics
+///
+/// Panics if the computed pair does not satisfy `c^2 + d^2 = p`, which cannot
+/// happen when `p` is a prime ≡ 1 (mod 4).  For other inputs the function may
+/// panic or fail to terminate.
 #[must_use]
 pub fn two_squares(p: &BigInt) -> (BigInt, BigInt) {
     let one = BigInt::one();
@@ -201,6 +211,7 @@ pub fn two_squares(p: &BigInt) -> (BigInt, BigInt) {
     if c > d { (c, d) } else { (d, c) }
 }
 
+/// `n` as an `i64`, if it fits.
 #[must_use]
 pub fn small(n: &BigInt) -> Option<i64> {
     n.to_i64()
@@ -215,15 +226,15 @@ mod tests {
         assert!(c);
         assert_eq!(f.get(&BigInt::from(2)), Some(&3));
         assert_eq!(f.get(&BigInt::from(3)), Some(&2));
-        let n = BigInt::from(1000003u64) * BigInt::from(998244353u64);
+        let n = BigInt::from(1_000_003_u64) * BigInt::from(998_244_353_u64);
         let (f, c) = factor(&n);
         assert!(c);
         assert_eq!(f.len(), 2);
         assert_eq!(squarefree_decompose(&BigInt::from(72)), Some((BigInt::from(6), BigInt::from(2))));
         assert_eq!(two_squares(&BigInt::from(13)), (BigInt::from(3), BigInt::from(2)));
-        assert_eq!(two_squares(&BigInt::from(1000033)), {
-            let (c, d) = two_squares(&BigInt::from(1000033));
-            assert_eq!(&c * &c + &d * &d, BigInt::from(1000033));
+        assert_eq!(two_squares(&BigInt::from(1_000_033)), {
+            let (c, d) = two_squares(&BigInt::from(1_000_033));
+            assert_eq!(&c * &c + &d * &d, BigInt::from(1_000_033));
             (c, d)
         });
     }
