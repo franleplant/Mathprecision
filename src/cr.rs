@@ -424,6 +424,16 @@ impl CR {
     }
 
     fn eval_exp(&self, x: &Self, p: i64) -> BigInt {
+        // Very negative arguments: exp(x) < 2^(x/ln 2) is far below any
+        // precision that can actually be requested, so the answer is 0.
+        let xf = x.appr(-4).to_f64().unwrap_or(f64::INFINITY) / 16.0;
+        if xf < -1e15 {
+            // reason: -1.4e15 < p is checked against a float bound well inside i64
+            #[allow(clippy::cast_precision_loss)]
+            let p_f = p as f64;
+            assert!(p_f > xf * std::f64::consts::LOG2_E + 2.0, "exp argument too large");
+            return BigInt::zero();
+        }
         let red = self.0.reduced.get_or_init(|| {
             let a = x.appr(-4);
             let xf = a.to_f64().unwrap_or(f64::INFINITY) / 16.0;
@@ -671,6 +681,10 @@ fn atan_inv(n: u64, w: i64) -> BigInt {
 }
 
 fn eval_pi(p: i64) -> BigInt {
+    if p > 0 {
+        // error < 2^-p + 1/2 <= 1 unit after the rounding shift
+        return shift_round(&eval_pi(0), -p);
+    }
     let g = guard(p) + 6;
     let w = p - g;
     let s = atan_inv(5, w) * 16 - atan_inv(239, w) * 4;
@@ -678,6 +692,9 @@ fn eval_pi(p: i64) -> BigInt {
 }
 
 fn eval_ln2(p: i64) -> BigInt {
+    if p > 0 {
+        return shift_round(&eval_ln2(0), -p);
+    }
     // ln 2 = 2 atanh(1/3)
     let g = guard(p) + 3;
     let w = p - g;

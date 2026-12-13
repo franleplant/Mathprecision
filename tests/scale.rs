@@ -32,3 +32,29 @@ fn trig_sums_and_sorting() {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert!(v.windows(2).all(|w| w[0].to_f64() <= w[1].to_f64()));
 }
+
+#[test]
+fn resource_limits_return_errors_instead_of_hanging() {
+    use mathprecision::Error;
+    assert!("1e99999999".parse::<Real>().is_err());
+    assert!("1e-99999999".parse::<Real>().is_err());
+    assert_eq!("1e-1000".parse::<Real>().unwrap().to_f64().to_bits(), 0.0f64.to_bits());
+    assert!(matches!(r(2).powi(1_000_000_000_000), Err(Error::Domain(_))));
+    assert_eq!(r(-1).powi(1_000_000_000_001).unwrap(), r(-1));
+    assert!(matches!(Real::pi().try_to_scientific(0), Err(Error::Domain(_))));
+}
+
+#[test]
+fn huge_negative_exponentials_are_tiny() {
+    let tiny = (-r(10).powi(16).unwrap()).exp();
+    assert_eq!(tiny.to_f64().to_bits(), 0.0f64.to_bits());
+    assert!(tiny > Real::zero());
+    assert_eq!((r(1) + (-r(100_000)).exp()).to_f64().to_bits(), 1.0f64.to_bits());
+}
+
+#[test]
+fn negative_values_rounding_to_zero_keep_their_sign() {
+    assert_eq!(format!("{:.2}", Real::rational(-1, 1000)), "-0.00");
+    assert_eq!(format!("{:.0}", Real::rational(-1, 2)), "-0");
+    assert_eq!(format!("{:.2}", Real::rational(1, 1000)), "0.00");
+}

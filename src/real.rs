@@ -58,6 +58,12 @@ struct Sym {
     thunk: Mutex<Option<Thunk>>,
 }
 
+/// Largest decimal exponent accepted by the parser.
+pub const MAX_DECIMAL_EXPONENT: u64 = 1_000_000;
+
+/// Largest `|e|` accepted by [`Real::powi`] for a general base.
+pub const MAX_POWI_EXPONENT: u64 = 1 << 24;
+
 /// Lazy chains longer than this are forced (bounds recursion depth both of
 /// symbolic forcing and of approximation evaluation).
 const MAX_LAZY_DEPTH: u32 = 1000;
@@ -87,6 +93,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// `-uncertified_limit()` as a precision exponent, saturating at `-i64::MAX`.
 fn neg_limit() -> i64 {
     -i64::try_from(crate::uncertified_limit()).unwrap_or(i64::MAX)
+}
+
+/// The sign of `c1·m1 / (c2·m2)` when numerator and denominator are single
+/// terms over positive generators (e.g. `exp(x)`, `π^2/3`): structural, with
+/// no numerical work.
+fn monomial_sign(f: &Frac) -> Option<i32> {
+    let (m1, c1) = f.num.single_term()?;
+    let (m2, c2) = f.den.single_term()?;
+    let positive = m1.0.iter().chain(&m2.0).all(|(g, _)| gens::info(*g).positive);
+    positive.then(|| c1.signum() * c2.signum())
 }
 
 fn rat(n: i64, d: i64) -> BigRational {
@@ -287,6 +303,9 @@ impl Real {
         if self.f().is_zero() {
             return Ok(0);
         }
+        if let Some(s) = monomial_sign(self.f()) {
+            return Ok(s);
+        }
         if let Some(c) = self.f().as_constant() {
             return Ok(c.signum());
         }
@@ -438,8 +457,27 @@ impl Real {
     ///
     /// # Errors
     ///
-    /// For `e < 0`: as [`Real::recip`], or [`Error::Domain`] if `e == i64::MIN`.
+    /// For `e < 0`: as [`Real::recip`]. [`Error::Domain`] if `|e|` exceeds
+    /// [`MAX_POWI_EXPONENT`] (exact powers of that size would not fit in
+    /// memory), unless the base is exactly `0`, `1` or `-1`.
     pub fn powi(&self, e: i64) -> Result<Self> {
+        if e.unsigned_abs() > MAX_POWI_EXPONENT {
+            let small = self.rat && self.to_rational().is_some_and(|q| q.is_zero() || q.abs().is_one());
+            if !small {
+                return Err(Error::Domain("exponent too large"));
+            }
+            let q = self.to_rational().unwrap_or_default();
+            return Ok(if q.is_zero() {
+                if e < 0 {
+                    return Err(Error::DivisionByZero);
+                }
+                Self::zero()
+            } else if q.is_negative() && e % 2 != 0 {
+                -Self::one()
+            } else {
+                Self::one()
+            });
+        }
         if e < 0 {
             let n = e.checked_neg().ok_or(Error::Domain("exponent too large"))?;
             return self.recip()?.powi(n);
@@ -799,7 +837,9 @@ impl Real {
     pub fn try_to_decimal(&self, digits: usize) -> Result<String> {
         let scale = Pow::pow(BigInt::from(10), digits);
         let n = self.round_scaled(&scale)?;
-        Ok(float::format_scaled(&n, digits))
+        let s = float::format_scaled(&n, digits);
+        // like f64 formatting, a negative value that rounds to zero keeps its sign
+        Ok(if n.is_zero() && self.try_signum().is_ok_and(|s| s < 0) { format!("-{s}") } else { s })
     }
     /// The value rounded (ties to even) to `digits` digits after the decimal
     /// point.
@@ -825,13 +865,12 @@ impl Real {
     ///
     /// [`Error::Undecidable`] if `self` is uncertified and a needed comparison
     /// or rounding is undecidable within the precision limit;
-    /// [`Error::Domain`] if `sig` exceeds `i64::MAX`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `sig == 0`.
+    /// [`Error::Domain`] if `sig` is `0` or exceeds `i64::MAX`, or if the
+    /// decimal exponent exceeds [`MAX_POWI_EXPONENT`].
     pub fn try_to_scientific(&self, sig: usize) -> Result<String> {
-        assert!(sig >= 1);
+        if sig == 0 {
+            return Err(Error::Domain("at least one significant digit is required"));
+        }
         let s = self.try_signum()?;
         if s == 0 {
             return Ok(format!("{}e0", float::format_scaled(&BigInt::zero(), sig - 1)));
@@ -845,7 +884,7 @@ impl Real {
         let mut k = ((m as f64 - 1.0) * std::f64::consts::LOG10_2).floor() as i64;
         let ten = Self::from(10);
         loop {
-            let pk = ten.powi(k).unwrap();
+            let pk = ten.powi(k)?;
             if x.try_cmp(&pk)? == Ordering::Less {
                 k -= 1;
                 continue;
@@ -858,7 +897,7 @@ impl Real {
         }
         // digits = round(x * 10^(sig-1-k))
         let e = i64::try_from(sig).map_err(|_| Error::Domain("too many significant digits"))? - 1 - k;
-        let scaled = &x * &ten.powi(e).unwrap();
+        let scaled = &x * &ten.powi(e)?;
         let mut n = scaled.round_scaled(&BigInt::one())?;
         if n == Pow::pow(BigInt::from(10), sig) {
             n /= 10;
@@ -938,6 +977,9 @@ from_int!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, isize, usize);
 impl FromStr for Real {
     type Err = Error;
     /// Parses exact decimals (`-12.5e-3`) and fractions (`7/3`).
+    ///
+    /// Decimal exponents are limited to ±[`MAX_DECIMAL_EXPONENT`] (the value is
+    /// stored exactly, so `1e999999999` would need gigabytes).
     fn from_str(s: &str) -> Result<Self> {
         let s = s.trim();
         if let Some((a, b)) = s.split_once('/') {
@@ -963,6 +1005,9 @@ impl FromStr for Real {
         }
         let digits: BigInt = format!("0{ip}{fp}").parse().map_err(|_| Error::Parse)?;
         let e10 = i64::try_from(fp.len()).ok().and_then(|n| exp.checked_sub(n)).ok_or(Error::Parse)?;
+        if e10.unsigned_abs() > MAX_DECIMAL_EXPONENT {
+            return Err(Error::Parse);
+        }
         let ten = BigInt::from(10);
         let r = if e10 >= 0 {
             BigRational::from_integer(digits * ten.pow(u32::try_from(e10).map_err(|_| Error::Parse)?))

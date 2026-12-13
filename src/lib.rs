@@ -12,7 +12,7 @@ pub mod ntheory;
 pub mod poly;
 mod real;
 
-pub use real::{Error, Real, Result};
+pub use real::{Error, MAX_DECIMAL_EXPONENT, MAX_POWI_EXPONENT, Real, Result};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
