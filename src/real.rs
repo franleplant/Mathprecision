@@ -259,6 +259,10 @@ impl Real {
         Ok(self.try_signum()? == 0)
     }
     /// If the number is rational, returns it.
+    ///
+    /// Exact for certified values (`None` then means irrational).  For
+    /// uncertified values `None` only means "not formally rational": a value
+    /// such as `asin(sin 1) - 1` is zero but is not recognized as such.
     #[must_use]
     pub fn to_rational(&self) -> Option<BigRational> {
         self.f().as_constant()?.as_rational().cloned()
@@ -270,7 +274,8 @@ impl Real {
     }
     /// Whether the number is known to be algebraic (a constant of the field).
     /// For certified values this is exact: non-constant certified values are
-    /// transcendental.
+    /// transcendental (under Schanuel's conjecture).  For uncertified values
+    /// `false` only means "not formally algebraic".
     #[must_use]
     pub fn is_algebraic(&self) -> bool {
         self.f().as_constant().is_some()
@@ -434,14 +439,9 @@ impl Real {
     /// [`Error::DivisionByZero`] if `o` is zero; [`Error::Undecidable`] if `o`
     /// is uncertified and could not be separated from zero.
     pub fn checked_div(&self, o: &Self) -> Result<Self> {
-        if o.f().is_zero() {
+        // Decide that the divisor is non-zero (numerically when possible).
+        if o.try_signum()? == 0 {
             return Err(Error::DivisionByZero);
-        }
-        if !o.f().is_certified() && o.f().as_constant().is_none() {
-            // make sure the divisor is really non-zero before inverting
-            if o.try_signum()? == 0 {
-                return Err(Error::DivisionByZero);
-            }
         }
         Ok(self.binary(o, self.cr.div(&o.cr), Frac::div))
     }

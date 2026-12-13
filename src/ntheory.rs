@@ -15,9 +15,10 @@ fn modpow(b: &BigInt, e: &BigInt, m: &BigInt) -> BigInt {
     b.modpow(e, m)
 }
 
-/// Miller–Rabin. Deterministic for n < 3.3e24 with the fixed bases; beyond
-/// that it is probabilistic with negligible error (and is only used to decide
-/// how certified a logarithm generator is).
+/// Baillie–PSW primality test (no known counterexample).
+///
+/// Miller–Rabin (deterministic below 3.3e24 with the fixed bases) followed by
+/// a strong Lucas test.  A "prime" answer certifies a logarithm generator.
 #[must_use]
 pub fn is_probable_prime(n: &BigInt) -> bool {
     if *n < BigInt::from(2) {
@@ -59,7 +60,86 @@ pub fn is_probable_prime(n: &BigInt) -> bool {
         }
         return false;
     }
-    true
+    // Baillie–PSW: Miller–Rabin to base 2 (done above) plus a strong Lucas
+    // test.  No composite passing both is known.
+    strong_lucas(n)
+}
+
+/// Jacobi symbol `(a / n)` for odd positive `n`.
+fn jacobi(a: &BigInt, n: &BigInt) -> i32 {
+    let mut a = a.mod_floor(n);
+    let mut n = n.clone();
+    let mut t = 1;
+    while !a.is_zero() {
+        while a.is_even() {
+            a >>= 1;
+            let r = (&n % 8u32).to_u32().unwrap_or(0);
+            if r == 3 || r == 5 {
+                t = -t;
+            }
+        }
+        std::mem::swap(&mut a, &mut n);
+        if (&a % 4u32) == BigInt::from(3) && (&n % 4u32) == BigInt::from(3) {
+            t = -t;
+        }
+        a = a.mod_floor(&n);
+    }
+    if n.is_one() { t } else { 0 }
+}
+
+/// Strong Lucas probable-prime test with Selfridge's parameters
+/// (`n` odd, > 41, not divisible by small primes).
+fn strong_lucas(n: &BigInt) -> bool {
+    let r = n.sqrt();
+    if &r * &r == *n {
+        return false;
+    }
+    // D = 5, -7, 9, -11, ... with (D / n) = -1
+    let mut d = BigInt::from(5);
+    loop {
+        match jacobi(&d, n) {
+            -1 => break,
+            0 if d.abs() != *n => return false,
+            _ => {}
+        }
+        d = if d.is_positive() { -(d + 2u32) } else { -d + 2u32 };
+    }
+    let q: BigInt = (BigInt::one() - &d) / 4; // P = 1
+    let half = |x: BigInt| -> BigInt {
+        let x = if x.is_odd() { x + n } else { x };
+        (x >> 1u32).mod_floor(n)
+    };
+    // n + 1 = k · 2^s with k odd
+    let mut k: BigInt = n + 1;
+    let mut s = 0u32;
+    while k.is_even() {
+        k >>= 1u32;
+        s += 1;
+    }
+    let (mut u, mut v, mut qk) = (BigInt::one(), BigInt::one(), q.mod_floor(n));
+    let bits = k.bits();
+    for i in (0..bits - 1).rev() {
+        u = (&u * &v).mod_floor(n);
+        v = (&v * &v - &qk * BigInt::from(2)).mod_floor(n);
+        qk = (&qk * &qk).mod_floor(n);
+        if k.bit(i) {
+            let (u2, v2) = (u.clone(), v.clone());
+            u = half(&u2 + &v2);
+            v = half(&d * &u2 + &v2);
+            qk = (&qk * &q).mod_floor(n);
+        }
+    }
+    if u.is_zero() || v.is_zero() {
+        return true;
+    }
+    for _ in 1..s {
+        v = (&v * &v - &qk * BigInt::from(2)).mod_floor(n);
+        qk = (&qk * &qk).mod_floor(n);
+        if v.is_zero() {
+            return true;
+        }
+    }
+    false
 }
 
 fn pollard_rho(n: &BigInt, budget: u64) -> Option<BigInt> {
@@ -237,5 +317,61 @@ mod tests {
             assert_eq!(&c * &c + &d * &d, BigInt::from(1_000_033));
             (c, d)
         });
+    }
+}
+
+#[cfg(test)]
+mod bpsw_tests {
+    use super::*;
+
+    fn sieve(n: usize) -> Vec<bool> {
+        let mut p = vec![true; n + 1];
+        p[0] = false;
+        p[1] = false;
+        let mut i = 2;
+        while i * i <= n {
+            if p[i] {
+                let mut j = i * i;
+                while j <= n {
+                    p[j] = false;
+                    j += i;
+                }
+            }
+            i += 1;
+        }
+        p
+    }
+
+    #[test]
+    fn agrees_with_sieve() {
+        let s = sieve(200_000);
+        for (n, &is_p) in s.iter().enumerate() {
+            assert_eq!(is_probable_prime(&BigInt::from(n)), is_p, "{n}");
+        }
+    }
+
+    #[test]
+    fn lucas_alone_rejects_composites_and_accepts_primes() {
+        let s = sieve(100_000);
+        for n in (43..100_000usize).step_by(2) {
+            if [3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41].iter().any(|p| n % p == 0) {
+                continue;
+            }
+            let lucas = strong_lucas(&BigInt::from(n));
+            // strong Lucas pseudoprimes below 1e5 (OEIS A217255)
+            let pseudo = [5459, 5777, 10877, 16109, 18971, 22499, 24569, 25199, 40309, 58519, 75077, 97439];
+            assert_eq!(lucas, s[n] || pseudo.contains(&n), "{n}");
+        }
+    }
+
+    #[test]
+    fn strong_pseudoprimes_to_many_bases_are_rejected() {
+        // 3825123056546413051 is a strong pseudoprime to bases 2..=23 (and 3.3e24 bound examples)
+        let n: BigInt = "3825123056546413051".parse().unwrap();
+        assert!(!is_probable_prime(&n));
+        let big_prime: BigInt = (BigInt::one() << 127u32) - 1; // Mersenne prime
+        assert!(is_probable_prime(&big_prime));
+        let carmichael: BigInt = "3317044064679887385961981".parse().unwrap(); // spsp to first 13 primes
+        assert!(!is_probable_prime(&carmichael));
     }
 }
