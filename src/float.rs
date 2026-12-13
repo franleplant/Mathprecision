@@ -29,39 +29,6 @@ pub fn round_half_even(r: &BigRational) -> BigInt {
     div_round_half_even(r.numer(), r.denom())
 }
 
-/// Build an f64 from an integer mantissa `q` (|q| <= 2^53) and exponent with
-/// `q * 2^e` exactly representable (or overflowing).
-fn compose(neg: bool, q: &BigInt, e: i64) -> f64 {
-    if q.is_zero() {
-        return if neg { -0.0 } else { 0.0 };
-    }
-    let mut mant: u64 = q.try_into().expect("mantissa fits");
-    let mut ex = e;
-    // normalize to [2^52, 2^53) when possible
-    while mant >= (1u64 << 53) {
-        mant >>= 1; // only happens for exact even carries
-        ex += 1;
-    }
-    while mant < (1u64 << 52) && ex > -1074 {
-        mant <<= 1;
-        ex -= 1;
-    }
-    let bits: u64 = if mant < (1u64 << 52) {
-        // subnormal, ex == -1074
-        mant
-    } else {
-        let biased = ex + 52 + 1023;
-        if biased >= 2047 {
-            return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
-        }
-        // `mant >= 2^52` here implies `ex >= -1074`, so `biased >= 1`.
-        let biased = u64::try_from(biased).expect("biased exponent is positive");
-        (biased << 52) | (mant - (1u64 << 52))
-    };
-    let v = f64::from_bits(bits);
-    if neg { -v } else { v }
-}
-
 /// `bits(n) - bits(d)`: the binary exponent of `n / d` up to one.
 pub(crate) fn bits_diff(n: &BigInt, d: &BigInt) -> i64 {
     // Bit lengths of in-memory integers are far below 2^63.
@@ -69,38 +36,158 @@ pub(crate) fn bits_diff(n: &BigInt, d: &BigInt) -> i64 {
     bits(n) - bits(d)
 }
 
-/// Correctly rounded (nearest, ties to even) value of `n / d`.
+/// An IEEE-754 binary interchange format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Format {
+    /// Stored fraction bits (52 for binary64, 23 for binary32).
+    pub frac_bits: u32,
+    /// Exponent bias (1023, 127).
+    pub bias: i64,
+    /// Total width in bits (64, 32).
+    pub width: u32,
+}
+
+impl Format {
+    /// IEEE-754 binary64 (`f64`).
+    pub const BINARY64: Self = Self { frac_bits: 52, bias: 1023, width: 64 };
+    /// IEEE-754 binary32 (`f32`).
+    pub const BINARY32: Self = Self { frac_bits: 23, bias: 127, width: 32 };
+
+    /// Exponent of the smallest quantum (`2^-1074`, `2^-149`).
+    #[must_use]
+    pub const fn min_quantum(self) -> i64 {
+        1 - self.bias - self.frac_bits as i64
+    }
+    /// Values at or above `2^max_top()` overflow to infinity.
+    #[must_use]
+    pub const fn max_top(self) -> i64 {
+        self.bias + 1
+    }
+    /// Bit pattern of +infinity.
+    #[must_use]
+    pub const fn infinity(self) -> u64 {
+        ((1u64 << (self.width - 1 - self.frac_bits)) - 1) << self.frac_bits
+    }
+    /// The sign bit.
+    #[must_use]
+    pub const fn sign_bit(self) -> u64 {
+        1u64 << (self.width - 1)
+    }
+}
+
+/// The correctly rounded (nearest, ties to even) bit pattern, in format
+/// `fmt`, of `±(m + δ)·2^e` where `δ = 0` if `!sticky` and `0 < δ < 1`
+/// otherwise.
+///
+/// This is the only place where IEEE rounding happens; it works on machine
+/// integers so that it can be (and is) verified exhaustively with the Kani
+/// model checker against the hardware's own rounding (see `proofs` below and
+/// `verification/README.md`).
+///
+/// Precondition when `sticky`: at least one bit of `m` is discarded, i.e.
+/// the result's quantum exceeds `2^e`.  Callers pass two guard bits.
 #[must_use]
-pub fn rational_to_f64(r: &BigRational) -> f64 {
+pub const fn round_pack(neg: bool, m: u64, e: i64, sticky: bool, fmt: Format) -> u64 {
+    let sign = if neg { fmt.sign_bit() } else { 0 };
+    if m == 0 {
+        return sign;
+    }
+    let frac = fmt.frac_bits as i64;
+    let lead = 63 - m.leading_zeros() as i64;
+    let top = lead + e; // value in [2^top, 2^(top+1))
+    if top >= fmt.max_top() {
+        return sign | fmt.infinity();
+    }
+    let min_q = fmt.min_quantum();
+    let q = if top - frac > min_q { top - frac } else { min_q }; // quantum exponent
+    let shift = q - e; // number of low bits of m to discard
+    // reason (casts below): -63 <= shift <= 0 in the first branch, because
+    // q >= top - frac = e + lead - frac with lead <= 63; 1 <= shift <= 63 in
+    // the last branch.  Proved in range by the Kani harnesses.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (mut mant, half, more) = if shift <= 0 {
+        // exact: no bits discarded
+        (m << (-shift) as u32, false, sticky)
+    } else if shift > 64 {
+        (0, false, true)
+    } else if shift == 64 {
+        (0, m >> 63 == 1, (m << 1) != 0 || sticky)
+    } else {
+        let s = shift as u32;
+        let dropped = m & ((1u64 << s) - 1);
+        let h = 1u64 << (s - 1);
+        (m >> s, dropped & h != 0, (dropped & (h - 1)) != 0 || sticky)
+    };
+    if half && (more || mant & 1 == 1) {
+        mant += 1;
+    }
+    // mant <= 2^(frac+1).  Subnormal (q == min_q, mant < 2^(frac+1)): the bits
+    // are mant itself (mant == 2^frac is the smallest normal).
+    let one = 1u64 << fmt.frac_bits;
+    if q == min_q && mant < (one << 1) {
+        return sign | mant;
+    }
+    let (mant, q) = if mant == one << 1 { (mant >> 1, q + 1) } else { (mant, q) };
+    let biased = q + frac + fmt.bias;
+    if biased >= (1 << (fmt.width - 1 - fmt.frac_bits)) - 1 {
+        return sign | fmt.infinity();
+    }
+    // reason: 1 <= biased < 2^(exponent bits) - 1 here (normal number)
+    #[allow(clippy::cast_sign_loss)]
+    let biased = biased as u64;
+    sign | (biased << fmt.frac_bits) | (mant - one)
+}
+
+/// Correctly rounded bit pattern of the rational `r` in format `fmt`.
+///
+/// # Panics
+///
+/// Never: the scaled quotient has at most `frac_bits + 3` bits.
+#[must_use]
+pub fn rational_to_bits(r: &BigRational, fmt: Format) -> u64 {
     let neg = r.is_negative();
     let n = r.numer().abs();
-    let d = r.denom().clone();
+    let d = r.denom();
     if n.is_zero() {
-        return 0.0;
+        return 0;
     }
-    // exponent estimate: 2^E <= n/d < 2^(E+1)
-    let mut big_e = bits_diff(&n, &d);
-    let ge = |e: i64| -> bool {
-        // n/d >= 2^e ?
-        if e >= 0 { n >= (&d << e.unsigned_abs()) } else { (&n << e.unsigned_abs()) >= d }
-    };
+    // exponent: 2^E <= n/d < 2^(E+1)
+    let mut big_e = bits_diff(&n, d);
+    let ge = |e: i64| -> bool { if e >= 0 { n >= (d << e.unsigned_abs()) } else { (&n << e.unsigned_abs()) >= *d } };
     if !ge(big_e) {
         big_e -= 1;
     }
-    if big_e > 1100 {
-        return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
+    if big_e >= fmt.max_top() {
+        return round_pack(neg, 1, fmt.max_top(), false, fmt); // infinity
     }
-    let qe = (big_e - 52).max(-1074);
-    // q = round(n/d * 2^-qe)
-    let q = if qe >= 0 {
-        div_round_half_even(&n, &(&d << qe.unsigned_abs()))
-    } else {
-        div_round_half_even(&(&n << qe.unsigned_abs()), &d)
-    };
-    if q.bits() > 54 {
-        return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
+    let frac = i64::from(fmt.frac_bits);
+    // two guard bits below the result's quantum, plus a sticky bit
+    let qe = (big_e - frac).max(fmt.min_quantum()) - 2;
+    let (num, den) = if qe >= 0 { (n, d << qe.unsigned_abs()) } else { (n << qe.unsigned_abs(), d.clone()) };
+    let (m, rem) = num.div_rem(&den);
+    // m < 2^(frac + 3) by the choice of qe
+    let m = u64::try_from(m).expect("mantissa with guard bits fits in u64");
+    if m == 0 {
+        // |r| < 2^(min_quantum - 2): rounds to zero
+        return round_pack(neg, 0, 0, false, fmt);
     }
-    compose(neg, &q, qe)
+    round_pack(neg, m, qe, !rem.is_zero(), fmt)
+}
+
+/// Correctly rounded (nearest, ties to even) `f64` value of `r`.
+#[must_use]
+pub fn rational_to_f64(r: &BigRational) -> f64 {
+    f64::from_bits(rational_to_bits(r, Format::BINARY64))
+}
+
+/// Correctly rounded (nearest, ties to even) `f32` value of `r`.
+///
+/// # Panics
+///
+/// Never in practice: the binary32 bit pattern always fits in `u32`.
+#[must_use]
+pub fn rational_to_f32(r: &BigRational) -> f32 {
+    f32::from_bits(u32::try_from(rational_to_bits(r, Format::BINARY32)).expect("binary32 bits fit in u32"))
 }
 
 /// Correctly rounded value of `m * 2^e`.
@@ -137,7 +224,9 @@ mod tests {
     use super::*;
     #[test]
     fn conversions() {
-        for &v in &[1.0f64, 0.1, 1e300, 5e-324, 2.225_073_858_507_201_4e-308, 123_456.789, -7.25, 1.797_693_134_862_315_7e308] {
+        for &v in
+            &[1.0f64, 0.1, 1e300, 5e-324, 2.225_073_858_507_201_4e-308, 123_456.789, -7.25, 1.797_693_134_862_315_7e308]
+        {
             let (m, e) = decompose(v);
             assert_eq!(f64::to_bits(dyadic_to_f64(&m, e)), f64::to_bits(v));
         }
@@ -154,5 +243,98 @@ mod tests {
         let (m, e) = if ex == 0 { (frac, -1074) } else { (frac | (1 << 52), ex - 1075) };
         let m = BigInt::from(m);
         (if neg { -m } else { m }, e)
+    }
+}
+
+/// Kani proofs: `round_pack` agrees bit-for-bit with IEEE-754 rounding as
+/// performed by the hardware / compiler builtins, for every input.
+///
+/// Run with `cargo kani` (see `verification/README.md`).
+#[cfg(kani)]
+mod proofs {
+    use super::{Format, round_pack};
+
+    /// `x = 2m + sticky` at exponent `e - 1` rounds exactly like `(m + δ)·2^e`
+    /// whenever at least one bit of `m` is discarded (the precondition).
+    fn odd_extension(m: u64, e: i64, sticky: bool) -> (u128, i64) {
+        ((u128::from(m) << 1) | u128::from(sticky), e - 1)
+    }
+
+    /// Integer half-even rounding of `x · 2^(ex - min_q)` (subnormal range).
+    fn subnormal_units(x: u128, ex: i64, min_q: i64) -> u128 {
+        let s = min_q - ex;
+        if s <= 0 {
+            x << (-s)
+        } else if s >= 128 {
+            0
+        } else {
+            let kept = x >> s;
+            let dropped = x & ((1u128 << s) - 1);
+            let half = 1u128 << (s - 1);
+            if dropped > half || (dropped == half && kept & 1 == 1) { kept + 1 } else { kept }
+        }
+    }
+
+    fn precondition(m: u64, e: i64, sticky: bool, fmt: Format) {
+        if sticky {
+            let lead = 63 - i64::from(m.leading_zeros());
+            let q = (lead + e - i64::from(fmt.frac_bits)).max(fmt.min_quantum());
+            kani::assume(m != 0 && q - e >= 1);
+        }
+    }
+
+    fn oracle64(neg: bool, m: u64, e: i64, sticky: bool) -> u64 {
+        let (x, ex) = odd_extension(m, e, sticky);
+        let lead = 127 - i64::from(x.leading_zeros());
+        let v = if lead + ex < -1022 {
+            f64::from_bits(subnormal_units(x, ex, -1074) as u64)
+        } else {
+            // correctly rounded conversion, then exact power-of-two scaling
+            let mut f = x as f64;
+            let mut k = ex;
+            while k != 0 {
+                let s = k.clamp(-1000, 1000);
+                f *= f64::from_bits(((1023 + s) as u64) << 52);
+                k -= s;
+            }
+            f
+        };
+        (if neg { -v } else { v }).to_bits()
+    }
+
+    fn oracle32(neg: bool, m: u64, e: i64, sticky: bool) -> u64 {
+        let (x, ex) = odd_extension(m, e, sticky);
+        let lead = 127 - i64::from(x.leading_zeros());
+        let v = if lead + ex < -126 {
+            f32::from_bits(subnormal_units(x, ex, -149) as u32)
+        } else {
+            let mut f = x as f32;
+            let mut k = ex;
+            while k != 0 {
+                let s = k.clamp(-120, 120);
+                f *= f32::from_bits(((127 + s) as u32) << 23);
+                k -= s;
+            }
+            f
+        };
+        u64::from((if neg { -v } else { v }).to_bits())
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn round_pack_binary64_is_ieee_nearest_even() {
+        let (neg, m, e, sticky): (bool, u64, i64, bool) = (kani::any(), kani::any(), kani::any(), kani::any());
+        kani::assume((-1200..=1100).contains(&e));
+        precondition(m, e, sticky, Format::BINARY64);
+        assert_eq!(round_pack(neg, m, e, sticky, Format::BINARY64), oracle64(neg, m, e, sticky));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn round_pack_binary32_is_ieee_nearest_even() {
+        let (neg, m, e, sticky): (bool, u64, i64, bool) = (kani::any(), kani::any(), kani::any(), kani::any());
+        kani::assume((-300..=200).contains(&e));
+        precondition(m, e, sticky, Format::BINARY32);
+        assert_eq!(round_pack(neg, m, e, sticky, Format::BINARY32), oracle32(neg, m, e, sticky));
     }
 }

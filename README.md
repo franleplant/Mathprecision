@@ -48,10 +48,24 @@ prompted by that report), but the library does not rely on it being correct.
 If the conjecture were false, the library would at worst loop forever on some
 comparison. It would never give a wrong answer.
 
-For values outside the certified class (see below), comparisons that cannot be
-settled within `uncertified_limit()` bits of precision (default 2048) return
-`Err(Error::Undecidable)` instead of looping. `PartialEq` and `PartialOrd`
-panic in that case. Use the `try_*` methods if you work with such values.
+For values outside the certified class (see below), comparisons and
+roundings that cannot be settled within `uncertified_limit()` bits of
+precision (default 2048) return `Err(Error::Undecidable)` instead of looping.
+Nothing ever guesses:
+- `==`, `<`, `sort()`, `to_f64` and `is_zero` panic in that case;
+- `try_eq`, `try_cmp`, `try_to_f64`, `try_is_zero` and the other `try_*`
+  methods return the error;
+- `Display` marks an approximation with a leading `~`.
+
+### Lazy evaluation
+
+Arithmetic only builds a rigorous approximation; the exact symbolic form is
+computed the first time an exact answer needs it. Comparisons and rounding
+first refine the approximation, which settles almost everything (sums of
+dozens of square roots, trig sums, sorting hundreds of mixed values) in
+milliseconds. Symbolic work is needed only when two values are equal or
+extremely close. Very deep expression trees are evaluated on a big-stack
+thread, so long loops cannot overflow the stack.
 
 ## What is exact
 
@@ -110,11 +124,12 @@ not reduce to formal zero, though, is attempted only up to the precision limit.
 | Area            | Functions |
 |-----------------|-----------|
 | construction    | `Real::from(i64 / BigInt / BigRational)`, `rational`, `pi`, `e`, `from_f64` (exact), `roots_of`, `roots_of_poly`, `str::parse` (`"1.25e-3"`, `"22/7"`) |
-| arithmetic      | `+ - * /` on owned values and references (also with `i64`), `checked_div`, `recip`, `powi`, `pow_rational`, `pow`, `nth_root`, `sqrt`, `cbrt`, `abs`, `Sum`, `Product` |
-| transcendental  | `exp`, `ln`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `atan`, `asin`, `acos`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
-| comparison      | `==`, `<`, …, `try_eq`, `try_cmp`, `try_signum`, `signum`, `is_zero`, `max`, `min`, `floor`, `ceil`, `try_floor` |
+| arithmetic      | `+ - * /` and `+= -= *= /=` on owned values and references (also with `i64`), `checked_div`, `recip`, `powi`, `pow_rational`, `pow`, `nth_root`, `sqrt`, `cbrt`, `abs`, `Sum`, `Product` |
+| transcendental  | `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`, `log2`, `log10`, `sin`, `cos`, `sin_cos`, `tan`, `atan`, `atan2`, `asin`, `acos`, `hypot`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `to_radians`, `to_degrees`, `tau` |
+| comparison      | `Eq`/`Ord` (`==`, `<`, `sort()`, `BTreeMap` keys), `try_eq`, `try_cmp`, `try_signum`, `signum`, `is_zero`/`try_is_zero`, `max`, `min` |
+| rounding to integers | `floor`, `ceil`, `trunc`, `round` (ties away from zero), `try_round_half_even`, `fract`, and `try_*` forms |
 | inspection      | `is_rational`, `to_rational`, `is_algebraic`, `algebraic_polynomial`, `is_certified`, `symbolic`, `approx(bits)` |
-| output          | `to_f64`, `to_f32` (correctly rounded, half to even), `Display` (`{}`, `{:.N}`; exact for terminating decimals), `to_decimal(n)`, `to_scientific(n)`, `Debug` (symbolic form with approximation) |
+| output          | `to_f64`/`try_to_f64`, `to_f32`/`try_to_f32` (correctly rounded, ties to even), `Display` (`{}`, `{:.N}`, width/fill/`+`/`0` flags; exact for terminating decimals), `LowerExp` (`{:e}`, `{:.Ne}`), `to_decimal(n)`, `to_scientific(n)`, `Debug` (symbolic form with approximation) |
 
 Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
 
@@ -131,7 +146,17 @@ Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
   uncertified generator.
 - Multiple-angle expansions are capped, so `sin(q·θ)` needs a small
   denominator for `q`. Beyond the cap the value becomes uncertified.
-- `exp` of arguments larger than about `10^15` in magnitude is not supported.
+- `exp` of arguments above about `10^15` cannot be evaluated: the value has
+  more than `10^15` bits. Very negative arguments are fine, since the value
+  is then known to be tiny.
+- Decimal exponents in parsed strings are limited to `±10^6`, and `powi`
+  exponents to `2^24`. Beyond that the call returns an error instead of
+  exhausting memory.
+- The generator registry is process-global. Whether a trigonometric value is
+  certified can depend on which angle subdivisions were created earlier in
+  the process.
+- There is no `Hash`: no canonical form is cheap enough to hash consistently
+  with exact equality.
 
 ## Layout
 
@@ -146,10 +171,28 @@ Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
 | `src/float.rs` | exact rounding to `f64` and decimal strings |
 | `src/real.rs` | the public `Real` type |
 
+## Verification
+
+See [`verification/README.md`](verification/README.md):
+- **Kani model checking:** the IEEE rounding kernel is proved to agree bit
+  for bit with hardware rounding on every input.
+- **proptest suites:** properties are checked against independent exact
+  oracles.
+- **mpmath differential testing.**
+- **Static checks:** pedantic, nursery and cargo Clippy lints with
+  `-D warnings`, `forbid(unsafe_code)`, and CI.
+
 ## Testing
 
-`cargo test --release` runs unit tests, exact-identity tests, trigonometry
-tests and randomized property tests (laws checked *exactly*).
+`cargo test --release` runs:
+- unit tests;
+- exact-identity tests;
+- trigonometry tests;
+- scaling and regression tests;
+- randomized fuzz tests;
+- the proptest suite (`tests/prop.rs`).
+
+Laws are checked *exactly*.
 `examples/verify_dump.rs` prints 74 values to 120 digits for comparison
 against an independent arbitrary-precision library. All of them have been
 checked to agree, both the 120-digit decimals and the correctly rounded

@@ -88,23 +88,21 @@ impl Monomial {
                     j += 1;
                     (&zero, e)
                 }
-                (Some((ga, ea)), Some((gb, eb))) => {
-                    match ga.cmp(gb) {
-                        Ordering::Equal => {
-                            i += 1;
-                            j += 1;
-                            (ea, eb)
-                        }
-                        Ordering::Less => {
-                            i += 1;
-                            (ea, &zero)
-                        }
-                        Ordering::Greater => {
-                            j += 1;
-                            (&zero, eb)
-                        }
+                (Some((ga, ea)), Some((gb, eb))) => match ga.cmp(gb) {
+                    Ordering::Equal => {
+                        i += 1;
+                        j += 1;
+                        (ea, eb)
                     }
-                }
+                    Ordering::Less => {
+                        i += 1;
+                        (ea, &zero)
+                    }
+                    Ordering::Greater => {
+                        j += 1;
+                        (&zero, eb)
+                    }
+                },
             };
             let c = ea.cmp(eb);
             if c != Ordering::Equal {
@@ -174,11 +172,7 @@ impl Poly {
     /// The monomial and coefficient of a polynomial with exactly one term.
     #[must_use]
     pub fn single_term(&self) -> Option<(Monomial, Alg)> {
-        if self.terms.len() == 1 {
-            self.terms.iter().next().map(|(m, c)| (m.clone(), c.clone()))
-        } else {
-            None
-        }
+        if self.terms.len() == 1 { self.terms.iter().next().map(|(m, c)| (m.clone(), c.clone())) } else { None }
     }
     fn add_term(&mut self, m: Monomial, c: Alg) {
         if c.is_zero() {
@@ -395,9 +389,7 @@ impl Frac {
             return Self::from_poly(num.mul_term(&m.inv(), &c.inv()));
         }
         // num = k * den for a constant k?
-        if num.terms.len() == den.terms.len()
-            && num.terms.keys().eq(den.terms.keys())
-        {
+        if num.terms.len() == den.terms.len() && num.terms.keys().eq(den.terms.keys()) {
             // pick the cheapest coefficient pair to compute the ratio
             let m = den.terms.iter().min_by_key(|(m, c)| (c.degree(), num.terms[*m].degree())).unwrap().0;
             let (c1, c2) = (&num.terms[m], &den.terms[m]);
@@ -513,7 +505,8 @@ fn fmt_exp(e: &BigRational) -> String {
 
 impl fmt::Display for Monomial {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parts: Vec<String> = self.0.iter().map(|(g, e)| format!("{}{}", gens::info(*g).display_atom(), fmt_exp(e))).collect();
+        let parts: Vec<String> =
+            self.0.iter().map(|(g, e)| format!("{}{}", gens::info(*g).display_atom(), fmt_exp(e))).collect();
         write!(f, "{}", parts.join("·"))
     }
 }

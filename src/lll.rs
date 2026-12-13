@@ -11,7 +11,6 @@ fn dot(a: &[BigInt], b: &[BigInt]) -> BigInt {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-
 /// Reduce the rows of `b` in place (integral LLL, Cohen Alg. 2.6.7).
 /// Rows must be linearly independent.
 pub fn lll(b: &mut [Vec<BigInt>]) {
@@ -124,7 +123,8 @@ pub fn integer_relation(vals: &[BigInt]) -> Option<Vec<BigInt>> {
         })
         .collect();
     lll(&mut basis);
-    let best = basis.into_iter().min_by_key(|r| r[..n].iter().map(num_traits::Signed::abs).max().unwrap_or_default())?;
+    let best =
+        basis.into_iter().min_by_key(|r| r[..n].iter().map(num_traits::Signed::abs).max().unwrap_or_default())?;
     let c: Vec<BigInt> = best[..n].to_vec();
     if c.iter().all(num_traits::Zero::is_zero) { None } else { Some(c) }
 }

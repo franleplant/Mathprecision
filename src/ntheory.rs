@@ -40,7 +40,8 @@ pub fn is_probable_prime(n: &BigInt) -> bool {
         d >>= 1;
         s += 1;
     }
-    let mut bases: Vec<BigInt> = [2u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41].iter().map(|&b| BigInt::from(b)).collect();
+    let mut bases: Vec<BigInt> =
+        [2u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41].iter().map(|&b| BigInt::from(b)).collect();
     // a few extra pseudo-random bases for huge n
     let mut x = BigInt::from(0x9E37_79B9_7F4A_7C15_u64);
     for _ in 0..16 {

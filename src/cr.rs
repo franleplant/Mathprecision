@@ -103,11 +103,7 @@ fn pow2(k: i64) -> BigInt {
 
 fn rat_appr(r: &BigRational, p: i64) -> BigInt {
     // round(r * 2^-p)
-    if p <= 0 {
-        round_div(&(r.numer() << -p), r.denom())
-    } else {
-        round_div(r.numer(), &(r.denom() << p))
-    }
+    if p <= 0 { round_div(&(r.numer() << -p), r.denom()) } else { round_div(r.numer(), &(r.denom() << p)) }
 }
 
 /// Guard bits for a series with roughly `n` terms.
@@ -144,11 +140,7 @@ impl CR {
     /// The exact rational `r`.
     #[must_use]
     pub fn from_rational(r: BigRational) -> Self {
-        if r.is_integer() {
-            Self::new(Kind::Int(r.to_integer()))
-        } else {
-            Self::new(Kind::Rational(r))
-        }
+        if r.is_integer() { Self::new(Kind::Int(r.to_integer())) } else { Self::new(Kind::Rational(r)) }
     }
 
     /// The constant pi (shared, cached node).
@@ -264,9 +256,10 @@ impl CR {
     #[must_use]
     pub fn pow_rational(&self, q: &BigRational) -> Self {
         if q.is_integer()
-            && let Some(e) = q.to_integer().to_i64() {
-                return self.powi(e);
-            }
+            && let Some(e) = q.to_integer().to_i64()
+        {
+            return self.powi(e);
+        }
         if *q.denom() == BigInt::from(2) {
             let s = self.sqrt();
             return s.powi(q.numer().to_i64().expect("exponent too large"));
@@ -329,11 +322,7 @@ impl CR {
     #[must_use]
     pub fn approx_rational(&self, p: i64) -> BigRational {
         let n = self.appr(p);
-        if p >= 0 {
-            BigRational::from_integer(n << p)
-        } else {
-            BigRational::new(n, pow2(-p))
-        }
+        if p >= 0 { BigRational::from_integer(n << p) } else { BigRational::new(n, pow2(-p)) }
     }
 
     /// The most significant bit position: returns `m` with
@@ -633,11 +622,7 @@ fn eval_inv(x: &CR, p: i64) -> BigInt {
     let a = x.appr(q);
     // round(2^(-p-q) / a)
     let e = -p - q;
-    if e >= 0 {
-        round_div(&pow2(e), &a)
-    } else {
-        round_div(&BigInt::one(), &(a << -e))
-    }
+    if e >= 0 { round_div(&pow2(e), &a) } else { round_div(&BigInt::one(), &(a << -e)) }
 }
 
 fn eval_sqrt(x: &CR, p: i64) -> BigInt {
@@ -738,11 +723,8 @@ pub(crate) fn poly_sign_at(poly: &[BigInt], r: &BigRational) -> i32 {
 }
 
 fn eval_root(r: &RootData, p: i64) -> BigInt {
-    let width_target = if p >= 0 {
-        BigRational::from_integer(pow2(p))
-    } else {
-        BigRational::new(BigInt::one(), pow2(-p))
-    };
+    let width_target =
+        if p >= 0 { BigRational::from_integer(pow2(p)) } else { BigRational::new(BigInt::one(), pow2(-p)) };
     let (lo, hi) = {
         let mut st = r.state.lock().unwrap();
         let two = BigRational::from_integer(BigInt::from(2));

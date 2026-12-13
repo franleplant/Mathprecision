@@ -15,9 +15,13 @@ num-integer = "0.1.47"
 num-rational = "0.4.2"
 num-traits = "0.2.19"
 
+[dev-dependencies]
+proptest = "1"
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

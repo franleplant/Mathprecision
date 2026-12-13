@@ -42,7 +42,7 @@
 //! generators is non-zero (assuming Schanuel's conjecture), so its sign can be
 //! found by refining a numerical approximation, which then terminates.
 //!
-//! Values outside this machinery (e.g. `sin(1)`, `log(1+π)`,
+//! Values outside this machinery (e.g. `log(1+π)`, `sin(sin 1)`,
 //! `sqrt(1+π)`) become *uncertified* opaque generators.  Computation with them
 //! stays sound, but comparisons may be reported as undecidable.
 
@@ -336,9 +336,6 @@ fn coords(p: &Poly) -> Option<BTreeMap<Key, BigRational>> {
     Some(out)
 }
 
-
-
-
 // ---------------------------------------------------------------------------
 // exp and log
 
@@ -407,7 +404,10 @@ pub fn exp_frac(x: &Frac, result_cr: &CR) -> Frac {
     // uncertified: exp of something outside the machinery; dedupe up to rational multiples
     let candidates: Vec<(GenId, Frac)> = {
         let r = lock();
-        r.gens.iter().filter_map(|g| if let GenKind::ExpOf(y) = &g.kind { Some((g.id, y.clone())) } else { None }).collect()
+        r.gens
+            .iter()
+            .filter_map(|g| if let GenKind::ExpOf(y) = &g.kind { Some((g.id, y.clone())) } else { None })
+            .collect()
     };
     if !candidates.is_empty() {
         let xa = frac_cr(x).approx_rational(-80);
@@ -876,11 +876,15 @@ pub fn trig_frac(x: &Frac) -> Option<(Frac, Frac)> {
     let mut acc: Cx = (Frac::int(1), Frac::int(0));
     for f in factors {
         let z: Cx = match f {
-            Factor::Pi(q) => (Frac::constant(Alg::cos_pi(&q)), Frac::constant(Alg::cos_pi(&(BigRational::new(1.into(), 2.into()) - q)))),
+            Factor::Pi(q) => (
+                Frac::constant(Alg::cos_pi(&q)),
+                Frac::constant(Alg::cos_pi(&(BigRational::new(1.into(), 2.into()) - q))),
+            ),
             Factor::Tan { g_id, k } => {
                 // e^{i k φ} = (1 + i v)^k / (1 + v^2)^(k/2), k even
                 let (re, im) = one_plus_iv_pow(g_id, k.unsigned_abs());
-                let one_v2 = Poly::constant(Alg::one()).add(&Poly::term(Monomial::generator(g_id).pow(&BigRational::from_integer(2.into())), Alg::one()));
+                let one_v2 = Poly::constant(Alg::one())
+                    .add(&Poly::term(Monomial::generator(g_id).pow(&BigRational::from_integer(2.into())), Alg::one()));
                 let den = Frac::from_poly(one_v2.powi(k.unsigned_abs() / 2));
                 let im = if k < 0 { im.neg() } else { im };
                 (Frac::from_poly(re).div(&den), Frac::from_poly(im).div(&den))
@@ -900,9 +904,13 @@ pub fn trig_frac(x: &Frac) -> Option<(Frac, Frac)> {
                 if a < 0 {
                     im = -im;
                 }
-                let norm = Alg::Rat(BigRational::from_integer(p.clone())).pow_rational(&BigRational::new(a.abs().into(), 2.into()))?;
+                let norm = Alg::Rat(BigRational::from_integer(p.clone()))
+                    .pow_rational(&BigRational::new(a.abs().into(), 2.into()))?;
                 if b == 1 {
-                    (Frac::constant(Alg::Rat(BigRational::from_integer(re)).div(&norm)), Frac::constant(Alg::Rat(BigRational::from_integer(im)).div(&norm)))
+                    (
+                        Frac::constant(Alg::Rat(BigRational::from_integer(re)).div(&norm)),
+                        Frac::constant(Alg::Rat(BigRational::from_integer(im)).div(&norm)),
+                    )
                 } else {
                     // cos(qA) is a root of T_b(y) = re / p^(a/2)
                     let t = crate::poly::chebyshev_t(b);
@@ -1052,11 +1060,7 @@ impl GenInfo {
             GenKind::AtanOf(x) => format!("atan({x})"),
             GenKind::Opaque { name, extra, arg } => {
                 if name == "root" {
-                    if *extra == 2 {
-                        format!("√({arg})")
-                    } else {
-                        format!("root{extra}({arg})")
-                    }
+                    if *extra == 2 { format!("√({arg})") } else { format!("root{extra}({arg})") }
                 } else {
                     format!("{name}({arg})")
                 }

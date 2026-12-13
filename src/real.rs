@@ -22,7 +22,7 @@ pub enum Error {
     DivisionByZero,
     /// Argument outside the (real) domain of the function.
     Domain(&'static str),
-    /// The value involves uncertified generators (e.g. `sin(1)`) and could
+    /// The value involves uncertified generators (e.g. `ln(1 + π)`) and could
     /// not be separated from zero within the configured precision limit.
     Undecidable,
     /// Malformed input to [`Real::from_str`].
@@ -877,7 +877,12 @@ impl Real {
     /// alike; only if that takes long is the exact symbolic form consulted
     /// (rational values are then rounded exactly, and for uncertified values
     /// the search stops at the precision limit).
-    fn round_with<T: PartialEq>(&self, scale: &BigRational, start: i64, round: impl Fn(&BigRational) -> T) -> Result<T> {
+    fn round_with<T: PartialEq>(
+        &self,
+        scale: &BigRational,
+        start: i64,
+        round: impl Fn(&BigRational) -> T,
+    ) -> Result<T> {
         let y = if scale.is_one() { self.cr.clone() } else { self.cr.mul(&CR::from_rational(scale.clone())) };
         let mut p = start;
         let mut certified = None;
@@ -928,7 +933,7 @@ impl Real {
     /// As [`Real::try_to_f64`].
     pub fn try_to_f32(&self) -> Result<f32> {
         let start = self.cr.msd(-200).unwrap_or(-200) - 40;
-        let v = self.round_with(&BigRational::one(), start, rational_to_f32)?;
+        let v = self.round_with(&BigRational::one(), start, float::rational_to_f32)?;
         Ok(if v == 0.0 { self.zero_sign(0.0) } else { v })
     }
     /// Correctly rounded (to nearest, ties to even) `f32`.
@@ -1046,32 +1051,6 @@ fn dy(a: &BigInt, p: i64) -> BigRational {
     }
 }
 
-fn rational_to_f32(r: &BigRational) -> f32 {
-    // Round to f32 exactly: scale so that the result has 24 significant bits.
-    let neg = r.is_negative();
-    let a = r.abs();
-    if a.is_zero() {
-        return 0.0;
-    }
-    let mut e = float::bits_diff(a.numer(), a.denom());
-    let pow = |k: i64| dy(&BigInt::one(), k);
-    if a < pow(e) {
-        e -= 1;
-    }
-    if e > 128 {
-        return if neg { f32::NEG_INFINITY } else { f32::INFINITY };
-    }
-    let qe = (e - 23).max(-149);
-    let q = float::round_half_even(&(&a / pow(qe)));
-    let qe = i32::try_from(qe).expect("qe in [-149, 105]");
-    let v = q.to_f64().unwrap() * 2f64.powi(qe); // exact: q < 2^25, power of two
-    // reason: the value is representable in f32 (or overflows to infinity),
-    // so this narrowing is exact.
-    #[allow(clippy::cast_possible_truncation)]
-    let v = v as f32;
-    if neg { -v } else { v }
-}
-
 // ----- conversions --------------------------------------------------------
 
 impl From<BigRational> for Real {
@@ -1169,35 +1148,51 @@ macro_rules! binop {
     ($tr:ident, $m:ident, $f:ident) => {
         impl $tr<&Real> for &Real {
             type Output = Real;
-            fn $m(self, o: &Real) -> Real { $f(self, o) }
+            fn $m(self, o: &Real) -> Real {
+                $f(self, o)
+            }
         }
         impl $tr<Real> for &Real {
             type Output = Real;
-            fn $m(self, o: Real) -> Real { $f(self, &o) }
+            fn $m(self, o: Real) -> Real {
+                $f(self, &o)
+            }
         }
         impl $tr<&Real> for Real {
             type Output = Real;
-            fn $m(self, o: &Real) -> Real { $f(&self, o) }
+            fn $m(self, o: &Real) -> Real {
+                $f(&self, o)
+            }
         }
         impl $tr<Real> for Real {
             type Output = Real;
-            fn $m(self, o: Real) -> Real { $f(&self, &o) }
+            fn $m(self, o: Real) -> Real {
+                $f(&self, &o)
+            }
         }
         impl $tr<i64> for Real {
             type Output = Real;
-            fn $m(self, o: i64) -> Real { $f(&self, &Real::from(o)) }
+            fn $m(self, o: i64) -> Real {
+                $f(&self, &Real::from(o))
+            }
         }
         impl $tr<i64> for &Real {
             type Output = Real;
-            fn $m(self, o: i64) -> Real { $f(self, &Real::from(o)) }
+            fn $m(self, o: i64) -> Real {
+                $f(self, &Real::from(o))
+            }
         }
         impl $tr<Real> for i64 {
             type Output = Real;
-            fn $m(self, o: Real) -> Real { $f(&Real::from(self), &o) }
+            fn $m(self, o: Real) -> Real {
+                $f(&Real::from(self), &o)
+            }
         }
         impl $tr<&Real> for i64 {
             type Output = Real;
-            fn $m(self, o: &Real) -> Real { $f(&Real::from(self), o) }
+            fn $m(self, o: &Real) -> Real {
+                $f(&Real::from(self), o)
+            }
         }
     };
 }
@@ -1209,13 +1204,19 @@ binop!(Div, div, div);
 macro_rules! assignop {
     ($tr:ident, $m:ident, $f:ident) => {
         impl std::ops::$tr<&Real> for Real {
-            fn $m(&mut self, o: &Real) { *self = $f(self, o); }
+            fn $m(&mut self, o: &Real) {
+                *self = $f(self, o);
+            }
         }
         impl std::ops::$tr<Real> for Real {
-            fn $m(&mut self, o: Real) { *self = $f(self, &o); }
+            fn $m(&mut self, o: Real) {
+                *self = $f(self, &o);
+            }
         }
         impl std::ops::$tr<i64> for Real {
-            fn $m(&mut self, o: i64) { *self = $f(self, &Real::from(o)); }
+            fn $m(&mut self, o: i64) {
+                *self = $f(self, &Real::from(o));
+            }
         }
     };
 }

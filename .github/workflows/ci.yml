@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      # pedantic + nursery + cargo lints are configured in Cargo.toml
+      - run: cargo clippy --all-targets --release -- -D warnings
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Unit, integration, property and doc tests (release)
+        run: cargo test --release
+      - name: Debug build (overflow checks, debug assertions)
+        run: cargo test --lib --test exact --test trig --test scale
+
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model-check the IEEE rounding kernel
+        uses: model-checking/kani-github-action@v1
+        with:
+          args: --output-format terse

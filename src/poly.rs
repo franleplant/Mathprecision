@@ -159,7 +159,7 @@ pub fn rat_to_primitive(q: &[BigRational]) -> IPoly {
     primitive(&q.iter().map(|c| (c * BigRational::from_integer(l.clone())).to_integer()).collect::<Vec<_>>())
 }
 
-/// Primitive gcd over Z[x] (primitive PRS).
+/// Primitive gcd over `Z[x]` (primitive PRS).
 #[must_use]
 pub fn gcd(a: &[BigInt], b: &[BigInt]) -> IPoly {
     let mut a = primitive(a);
@@ -183,11 +183,7 @@ pub fn squarefree(p: &[BigInt]) -> IPoly {
         return p;
     }
     let g = gcd(&p, &derivative(&p));
-    if degree(&g) == 0 {
-        p
-    } else {
-        div_exact_primitive(&p, &g)
-    }
+    if degree(&g) == 0 { p } else { div_exact_primitive(&p, &g) }
 }
 
 /// Remove factors of x (roots at zero).

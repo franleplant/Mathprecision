@@ -21,15 +21,24 @@ fn main() {
         let t0 = std::time::Instant::now();
         let (a, fa) = make(&mut rng, depth);
         let (b, _) = make(&mut rng, depth);
-        let tf = std::time::Instant::now(); let af = a.to_f64(); if tf.elapsed().as_secs_f64() > 0.5 { println!("{i} to_f64 took {:?}", tf.elapsed()); }
-        if (af - fa).abs() > 1e-9 * fa.abs().max(1.0) { println!("{i} NUMERIC {a:?} {fa}"); }
+        let tf = std::time::Instant::now();
+        let af = a.to_f64();
+        if tf.elapsed().as_secs_f64() > 0.5 {
+            println!("{i} to_f64 took {:?}", tf.elapsed());
+        }
+        if (af - fa).abs() > 1e-9 * fa.abs().max(1.0) {
+            println!("{i} NUMERIC {a:?} {fa}");
+        }
         let checks: Vec<Check> = vec![
-          ("add", Box::new(|| (&(&a + &b) - &b).try_eq(&a))),
-          ("div", Box::new(|| if b.is_zero() {Ok(true)} else {(&(&a * &b) / &b).try_eq(&a)})),
-          ("lnexp", Box::new(|| if a.signum() > 0 { a.ln().unwrap().exp().try_eq(&a) } else {Ok(true)})),
-          ("sqrt", Box::new(|| if a.signum() > 0 { a.sqrt().unwrap().powi(2).unwrap().try_eq(&a) } else {Ok(true)})),
-          ("expln", Box::new(|| a.exp().ln().unwrap().try_eq(&a))),
-          ("expneg", Box::new(|| (a.exp() * (-&a).exp()).try_eq(&Real::one()))),
+            ("add", Box::new(|| (&(&a + &b) - &b).try_eq(&a))),
+            ("div", Box::new(|| if b.is_zero() { Ok(true) } else { (&(&a * &b) / &b).try_eq(&a) })),
+            ("lnexp", Box::new(|| if a.signum() > 0 { a.ln().unwrap().exp().try_eq(&a) } else { Ok(true) })),
+            (
+                "sqrt",
+                Box::new(|| if a.signum() > 0 { a.sqrt().unwrap().powi(2).unwrap().try_eq(&a) } else { Ok(true) }),
+            ),
+            ("expln", Box::new(|| a.exp().ln().unwrap().try_eq(&a))),
+            ("expneg", Box::new(|| (a.exp() * (-&a).exp()).try_eq(&Real::one()))),
         ];
         for (n, c) in checks {
             let tc = std::time::Instant::now();
@@ -41,6 +50,8 @@ fn main() {
                 println!("{i} {n} {r:?}\n  a={a:?}\n  b={b:?}");
             }
         }
-        if t0.elapsed().as_secs_f64() > 2.0 { println!("{i} SLOW {:?}\n  a={a:?}\n  b={b:?}", t0.elapsed()); }
+        if t0.elapsed().as_secs_f64() > 2.0 {
+            println!("{i} SLOW {:?}\n  a={a:?}\n  b={b:?}", t0.elapsed());
+        }
     }
 }

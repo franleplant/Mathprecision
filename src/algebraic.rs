@@ -160,11 +160,7 @@ fn from_quad(c0: BigRational, c1: &BigRational, q: &BigRational, sg: i32) -> Alg
 }
 
 fn dyadic(a: &BigInt, p: i64) -> BigRational {
-    if p >= 0 {
-        BigRational::from_integer(a << p)
-    } else {
-        BigRational::new(a.clone(), BigInt::one() << -p)
-    }
+    if p >= 0 { BigRational::from_integer(a << p) } else { BigRational::new(a.clone(), BigInt::one() << -p) }
 }
 
 impl AlgNum {
@@ -299,13 +295,7 @@ impl Alg {
         // share lo = r, so order by the right endpoint.
         ivs.sort_by(|a, b| a.1.cmp(&b.1));
         ivs.into_iter()
-            .map(|(lo, hi)| {
-                if lo == hi {
-                    Self::Rat(lo)
-                } else {
-                    Self::from_poly_cr(&p, CR::root(p.clone(), lo, hi))
-                }
-            })
+            .map(|(lo, hi)| if lo == hi { Self::Rat(lo) } else { Self::from_poly_cr(&p, CR::root(p.clone(), lo, hi)) })
             .collect()
     }
 
@@ -430,7 +420,12 @@ impl Alg {
                 // scale: roots of p(x/r): coefficients p_i * v^i * u^(d-i) for r = u/v
                 let (u, v) = (r.numer(), r.denom());
                 let d = x.poly.len() - 1;
-                let p: IPoly = x.poly.iter().enumerate().map(|(i, c)| c * num_traits::Pow::pow(v, i) * num_traits::Pow::pow(u, d - i)).collect();
+                let p: IPoly = x
+                    .poly
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| c * num_traits::Pow::pow(v, i) * num_traits::Pow::pow(u, d - i))
+                    .collect();
                 Self::Irr(Arc::new(AlgNum {
                     poly: poly::primitive(&p),
                     cr: x.cr.mul(&CR::from_rational(r.clone())),
@@ -558,7 +553,11 @@ impl Alg {
         }
         let p = poly::compose_pow(&self.poly(), n as usize);
         let base = self.cr();
-        let cr = if n == 2 { base.sqrt() } else { base.ln().mul(&CR::from_rational(BigRational::new(1.into(), i64::from(n).into()))).exp() };
+        let cr = if n == 2 {
+            base.sqrt()
+        } else {
+            base.ln().mul(&CR::from_rational(BigRational::new(1.into(), i64::from(n).into()))).exp()
+        };
         Some(Self::from_poly_cr(&p, cr))
     }
 
