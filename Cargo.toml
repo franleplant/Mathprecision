@@ -17,3 +17,5 @@ missing_docs = "warn"
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
+# Mathematical kernels use the notation of the literature (a, b, c, d, p, q, ...).
+many_single_char_names = "allow"
