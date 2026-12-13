@@ -237,9 +237,11 @@ pub fn root_bound(p: &[BigInt]) -> BigRational {
     BigRational::new(m, lc) + BigRational::one()
 }
 
-/// Isolating intervals (lo, hi] for all real roots of square-free p, sorted.
-/// Each returned interval contains exactly one root, and if lo != hi the
-/// endpoints are not roots.
+/// Isolating intervals (lo, hi] for all real roots of square-free p.
+/// Each returned interval contains exactly one root; an exact rational root r
+/// is returned as (r, r).  For lo != hi, `lo` may itself be a (neighbouring)
+/// root, but it is excluded from the half-open interval.  Sort by `hi` for
+/// root order.
 pub fn isolate_roots(p: &[BigInt]) -> Vec<(BigRational, BigRational)> {
     let p = squarefree(p);
     if degree(&p) == 0 {

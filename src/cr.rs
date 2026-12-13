@@ -187,10 +187,14 @@ impl CR {
     }
 
     /// Integer power by repeated squaring.
-    pub fn powi(&self, mut e: i64) -> CR {
+    pub fn powi(&self, e: i64) -> CR {
         if e < 0 {
-            return self.inv().powi(-e);
+            return self.inv().powi_u(e.unsigned_abs());
         }
+        self.powi_u(e as u64)
+    }
+
+    fn powi_u(&self, mut e: u64) -> CR {
         let mut result = CR::from_int(1);
         let mut base = self.clone();
         let mut first = true;
@@ -221,10 +225,17 @@ impl CR {
         self.ln().mul(&CR::from_rational(q.clone())).exp()
     }
 
-    /// A real root of `poly` known to be the unique root in `[lo, hi]`, with
-    /// `poly(lo) != 0` and `poly(hi) != 0` (or `lo == hi`).
+    /// A real root of `poly` known to be the unique root in `(lo, hi]`, with
+    /// `poly(hi) != 0` (or `lo == hi`).  `lo` may itself be a (different)
+    /// root, as happens for adjacent isolating intervals.
     pub fn root(poly: Vec<BigInt>, lo: BigRational, hi: BigRational) -> CR {
-        let s = poly_sign_at(&poly, &lo);
+        let mut s = poly_sign_at(&poly, &lo);
+        if s == 0 && lo != hi {
+            // The polynomial has the sign opposite to poly(hi) just right of
+            // lo, i.e. on (lo, root); bisect against that sign so we converge
+            // to the root inside the interval rather than to lo.
+            s = -poly_sign_at(&poly, &hi);
+        }
         CR::new(Kind::Root(Arc::new(RootData { poly, state: Mutex::new((lo, hi, s)) })))
     }
 

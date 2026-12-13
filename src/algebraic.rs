@@ -258,8 +258,12 @@ impl Alg {
         if poly::degree(&p) == 0 {
             return vec![];
         }
-        poly::isolate_roots(&p)
-            .into_iter()
+        let mut ivs = poly::isolate_roots(&p);
+        // Intervals are (lo, hi] and disjoint, but a rational root found at a
+        // split point is returned as (r, r) while its neighbour is (r, b]; both
+        // share lo = r, so order by the right endpoint.
+        ivs.sort_by(|a, b| a.1.cmp(&b.1));
+        ivs.into_iter()
             .map(|(lo, hi)| {
                 if lo == hi {
                     Alg::Rat(lo)
@@ -408,10 +412,22 @@ impl Alg {
 
     pub fn powi(&self, e: i64) -> Alg {
         if e < 0 {
-            return self.inv().powi(-e);
+            return self.inv().powi_u(e.unsigned_abs());
         }
+        self.powi_u(e as u64)
+    }
+
+    fn powi_u(&self, e: u64) -> Alg {
         if let Alg::Rat(r) = self {
-            return Alg::Rat(r.pow(e as i32));
+            if let Ok(e32) = i32::try_from(e) {
+                return Alg::Rat(r.pow(e32));
+            }
+            if r.is_zero() || r.is_one() {
+                return self.clone();
+            }
+            if (-r).is_one() {
+                return if e % 2 == 0 { Alg::one() } else { self.clone() };
+            }
         }
         if e == 0 {
             return Alg::one();
@@ -419,9 +435,9 @@ impl Alg {
         if e == 1 {
             return self.clone();
         }
-        if e <= 64 {
+        if e <= 64 && matches!(self, Alg::Irr(_)) {
             let p = poly::pow_poly(&self.poly(), e as usize);
-            return Alg::from_poly_cr(&p, self.cr().powi(e));
+            return Alg::from_poly_cr(&p, self.cr().powi(e as i64));
         }
         let mut result = Alg::one();
         let mut base = self.clone();
@@ -469,10 +485,13 @@ impl Alg {
     }
 
     /// `self^q` for rational q (self > 0 required unless q is an integer
-    /// or has odd denominator).
+    /// or has odd denominator).  Returns `None` for negative powers of zero.
     pub fn pow_rational(&self, q: &BigRational) -> Option<Alg> {
         let den = q.denom().to_u32()?;
         let num = q.numer().to_i64()?;
+        if num < 0 && self.is_zero() {
+            return None;
+        }
         let r = self.nth_root(den)?;
         Some(r.powi(num))
     }

@@ -199,7 +199,11 @@ impl Real {
         Ok(self.try_cmp(o)? == Ordering::Equal)
     }
     pub fn abs(&self) -> Real {
-        if self.signum() < 0 { -self } else { self.clone() }
+        self.try_abs().expect("sign undecidable")
+    }
+    /// Absolute value; errors only if the sign is undecidable.
+    fn try_abs(&self) -> Result<Real> {
+        Ok(if self.try_signum()? < 0 { -self } else { self.clone() })
     }
     pub fn max(&self, o: &Real) -> Real {
         if self.cmp_exact(o) == Ordering::Less { o.clone() } else { self.clone() }
@@ -252,7 +256,8 @@ impl Real {
     /// Integer power (negative exponents require a non-zero base).
     pub fn powi(&self, e: i64) -> Result<Real> {
         if e < 0 {
-            return self.recip()?.powi(-e);
+            let n = e.checked_neg().ok_or(Error::Domain("exponent too large"))?;
+            return self.recip()?.powi(n);
         }
         Ok(Real::make(self.f.powi(e), self.cr.powi(e)))
     }
@@ -362,9 +367,9 @@ impl Real {
     }
     pub fn asin(&self) -> Result<Real> {
         let one = Real::one();
-        match self.abs().try_cmp(&one)? {
+        match self.try_abs()?.try_cmp(&one)? {
             Ordering::Greater => Err(Error::Domain("asin argument outside [-1, 1]")),
-            Ordering::Equal => Ok(Real::pi() * Real::from(rat(self.signum() as i64, 2))),
+            Ordering::Equal => Ok(Real::pi() * Real::from(rat(self.try_signum()? as i64, 2))),
             Ordering::Less => Ok((self.checked_div(&(one - self * self).sqrt()?)?).atan()),
         }
     }
@@ -393,7 +398,7 @@ impl Real {
         (self + (self * self - Real::one()).sqrt()?).ln()
     }
     pub fn atanh(&self) -> Result<Real> {
-        if self.abs().try_cmp(&Real::one())? != Ordering::Less {
+        if self.try_abs()?.try_cmp(&Real::one())? != Ordering::Less {
             return Err(Error::Domain("atanh argument outside (-1, 1)"));
         }
         Ok(((Real::one() + self).checked_div(&(Real::one() - self))?).ln()? * Real::from(rat(1, 2)))
@@ -419,7 +424,7 @@ impl Real {
             let hi = float::dyadic_to_f64(&(&a + 1), p);
             if lo == hi {
                 if lo == 0.0 {
-                    return if self.signum() < 0 { -0.0 } else { 0.0 };
+                    return if self.try_signum().is_ok_and(|s| s < 0) { -0.0 } else { 0.0 };
                 }
                 return lo;
             }
@@ -443,6 +448,10 @@ impl Real {
             let lo = rational_to_f32(&dy(&(&a - 1), p));
             let hi = rational_to_f32(&dy(&(&a + 1), p));
             if lo == hi {
+                if lo == 0.0 {
+                    // the interval may straddle 0 (lo = -0.0, hi = +0.0)
+                    return if self.try_signum().is_ok_and(|s| s < 0) { -0.0 } else { 0.0 };
+                }
                 return lo;
             }
             if !certified && p < limit {
@@ -608,12 +617,12 @@ impl FromStr for Real {
             return Err(Error::Parse);
         }
         let digits: BigInt = format!("0{ip}{fp}").parse().map_err(|_| Error::Parse)?;
-        let e10 = exp - fp.len() as i64;
+        let e10 = i64::try_from(fp.len()).ok().and_then(|n| exp.checked_sub(n)).ok_or(Error::Parse)?;
         let ten = BigInt::from(10);
         let r = if e10 >= 0 {
-            BigRational::from_integer(digits * ten.pow(e10 as u32))
+            BigRational::from_integer(digits * ten.pow(u32::try_from(e10).map_err(|_| Error::Parse)?))
         } else {
-            BigRational::new(digits, ten.pow((-e10) as u32))
+            BigRational::new(digits, ten.pow(u32::try_from(e10.unsigned_abs()).map_err(|_| Error::Parse)?))
         };
         Ok(Real::from(if neg { -r } else { r }))
     }
