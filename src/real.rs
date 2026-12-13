@@ -2,7 +2,7 @@
 
 use crate::algebraic::Alg;
 use crate::cr::CR;
-use crate::field::{Frac, Monomial};
+use crate::field::Frac;
 use crate::float;
 use crate::gens::{self, GenId};
 use crate::poly;
@@ -323,38 +323,19 @@ impl Real {
         self.log(&Real::from(10))
     }
 
-    /// If `self = q·π` with `q` rational, returns `q`.
-    fn rational_multiple_of_pi(&self) -> Option<BigRational> {
-        if self.f.is_zero() {
-            return Some(BigRational::zero());
-        }
-        let (m, c) = self.f.as_poly()?.single_term()?;
-        if m == Monomial::generator(gens::pi()) { c.as_rational().cloned() } else { None }
-    }
-
-    /// cos(qπ) as an exact algebraic number.
-    fn cos_rational_pi(q: &BigRational) -> Real {
-        let b = q.denom().to_usize().expect("denominator too large");
-        let a = q.numer().clone();
-        // cos(qπ) is a root of T_b(x) - cos(aπ) = T_b(x) - (-1)^a
-        let mut p = poly::chebyshev_t(b);
-        let s = if a.is_odd_int() { -1 } else { 1 };
-        p[0] -= BigInt::from(s);
-        let cr = CR::pi().mul(&CR::from_rational(q.clone())).cos();
-        Real::from_alg(Alg::from_poly_cr(&p, cr))
-    }
-
     pub fn cos(&self) -> Real {
-        if let Some(q) = self.rational_multiple_of_pi() {
-            return Real::cos_rational_pi(&q);
+        let cr = self.cr.cos();
+        match gens::trig_frac(&self.f) {
+            Some((c, _)) => Real::make(c, cr),
+            None => Real::from_gen(gens::opaque("cos", 0, &self.f, cr)),
         }
-        Real::from_gen(gens::opaque("cos", 0, &self.f, self.cr.cos()))
     }
     pub fn sin(&self) -> Real {
-        if let Some(q) = self.rational_multiple_of_pi() {
-            return Real::cos_rational_pi(&(rat(1, 2) - q));
+        let cr = self.cr.sin();
+        match gens::trig_frac(&self.f) {
+            Some((_, s)) => Real::make(s, cr),
+            None => Real::from_gen(gens::opaque("sin", 0, &self.f, cr)),
         }
-        Real::from_gen(gens::opaque("sin", 0, &self.f, self.cr.sin()))
     }
     pub fn tan(&self) -> Result<Real> {
         self.sin().checked_div(&self.cos())
@@ -363,22 +344,21 @@ impl Real {
         if self.f.is_zero() {
             return Real::zero();
         }
-        if let Some(c) = self.f.as_constant() {
-            // atan of an algebraic number is a rational multiple of π only in
-            // special cases; find a candidate numerically and verify exactly.
+        if let Some(c) = self.f.as_constant().filter(|c| c.as_rational().is_none()) {
+            // atan of an irrational algebraic number is a rational multiple of
+            // π only in special cases; find a candidate numerically and verify.
             let approx = self.cr.atan().div(&CR::pi()).approx_rational(-60);
             let eps = BigRational::new(BigInt::one(), BigInt::one() << 50usize);
             let q = crate::algebraic::simplest_between(&(&approx - &eps), &(&approx + &eps));
             if *q.denom() <= BigInt::from(120) {
-                let qpi = Real::pi() * Real::from(q.clone());
-                let (s, co) = (qpi.sin(), qpi.cos());
-                let (sa, ca) = (s.f.as_constant().unwrap(), co.f.as_constant().unwrap());
+                let (sa, ca) = (Alg::cos_pi(&(rat(1, 2) - q.clone())), Alg::cos_pi(&q));
                 if sa.eq_exact(&c.mul(&ca)) {
-                    return qpi;
+                    return Real::pi() * Real::from(q);
                 }
             }
         }
-        Real::from_gen(gens::opaque("atan", 0, &self.f, self.cr.atan()))
+        let cr = self.cr.atan();
+        Real::make(gens::atan_frac(&self.f, &cr), cr)
     }
     pub fn asin(&self) -> Result<Real> {
         let one = Real::one();
@@ -576,15 +556,6 @@ fn rational_to_f32(r: &BigRational) -> f32 {
     let v = q.to_f64().unwrap() * 2f64.powi(qe as i32); // exact: q < 2^25, power of two
     let v = v as f32; // exact (value representable in f32 or overflow)
     if neg { -v } else { v }
-}
-
-trait OddInt {
-    fn is_odd_int(&self) -> bool;
-}
-impl OddInt for BigInt {
-    fn is_odd_int(&self) -> bool {
-        num_integer::Integer::is_odd(self)
-    }
 }
 
 // ----- conversions --------------------------------------------------------

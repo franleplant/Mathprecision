@@ -437,6 +437,18 @@ impl Alg {
         }
     }
 
+    /// cos(qπ) for rational q, exactly.
+    pub fn cos_pi(q: &BigRational) -> Alg {
+        let b = q.denom().to_usize().expect("denominator too large");
+        let a = q.numer();
+        // cos(qπ) is a root of T_b(x) - cos(aπ) = T_b(x) - (-1)^a
+        let mut p = poly::chebyshev_t(b);
+        let s = if a.is_odd() { -1 } else { 1 };
+        p[0] -= BigInt::from(s);
+        let cr = CR::pi().mul(&CR::from_rational(q.clone())).cos();
+        Alg::from_poly_cr(&p, cr)
+    }
+
     /// If self^2 is rational, returns it.
     pub fn square_if_rational(&self) -> Option<BigRational> {
         match self {

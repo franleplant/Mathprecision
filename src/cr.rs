@@ -406,14 +406,12 @@ impl CR {
 
     fn trig_reduce(&self, x: &CR) -> &Reduced {
         self.0.reduced.get_or_init(|| {
-            let a = x.appr(-4);
-            let xf = a.to_f64().unwrap_or(f64::INFINITY) / 16.0;
-            if !xf.is_finite() || xf.abs() > 1e15 {
-                panic!("trigonometric argument too large");
-            }
-            let k = (xf / std::f64::consts::FRAC_PI_2).round() as i64;
-            let y = x.sub(&CR::pi().shift(-1).mul(&CR::from_int(k)));
-            Reduced::Trig(k, y)
+            // k = round(x / (π/2)) computed exactly with big integers
+            let q = x.mul(&CR::pi().inv()).shift(1);
+            let k = shift_round(&q.appr(-4), -4);
+            let y = x.sub(&CR::pi().shift(-1).mul(&CR::from_int(k.clone())));
+            let k4 = num_integer::Integer::mod_floor(&k, &BigInt::from(4)).to_i64().unwrap();
+            Reduced::Trig(k4, y)
         })
     }
 

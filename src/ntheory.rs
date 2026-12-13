@@ -171,6 +171,35 @@ pub fn squarefree_decompose(n: &BigInt) -> Option<(BigInt, BigInt)> {
     Some((f, d))
 }
 
+/// For a prime p ≡ 1 (mod 4), returns (c, d) with c^2 + d^2 = p and c > d > 0.
+pub fn two_squares(p: &BigInt) -> (BigInt, BigInt) {
+    let one = BigInt::one();
+    let pm1 = p - &one;
+    let e = &pm1 / 4u32;
+    // find t with t^2 = -1 mod p
+    let mut a = BigInt::from(2);
+    let t = loop {
+        let t = a.modpow(&e, p);
+        if (&t * &t) % p == pm1 {
+            break t;
+        }
+        a += 1;
+    };
+    // Euclid on (p, t) until remainder < sqrt(p)
+    let mut r0 = p.clone();
+    let mut r1 = t;
+    let s = p.sqrt();
+    while r1 > s {
+        let r2 = &r0 % &r1;
+        r0 = r1;
+        r1 = r2;
+    }
+    let c = r1;
+    let d = (p - &c * &c).sqrt();
+    assert_eq!(&c * &c + &d * &d, *p);
+    if c > d { (c, d) } else { (d, c) }
+}
+
 pub fn small(n: &BigInt) -> Option<i64> {
     n.to_i64()
 }
@@ -189,5 +218,11 @@ mod tests {
         assert!(c);
         assert_eq!(f.len(), 2);
         assert_eq!(squarefree_decompose(&BigInt::from(72)), Some((BigInt::from(6), BigInt::from(2))));
+        assert_eq!(two_squares(&BigInt::from(13)), (BigInt::from(3), BigInt::from(2)));
+        assert_eq!(two_squares(&BigInt::from(1000033)), {
+            let (c, d) = two_squares(&BigInt::from(1000033));
+            assert_eq!(&c * &c + &d * &d, BigInt::from(1000033));
+            (c, d)
+        });
     }
 }

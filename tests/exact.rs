@@ -154,12 +154,16 @@ fn errors() {
 
 #[test]
 fn uncertified_values_still_work_numerically() {
-    let s = r(1).sin();
+    // log of a non-monomial is outside the certified machinery
+    let s = (Real::pi() + r(1)).ln().unwrap();
     assert!(!s.is_certified());
-    assert_eq!(s.to_f64(), 1f64.sin());
-    assert!(s > q(84, 100));
-    // formally identical expressions cancel even for uncertified generators
-    assert!((r(1).sin() - r(1).sin()).is_zero());
+    assert_eq!(s.to_f64(), (std::f64::consts::PI + 1.0).ln());
+    assert!(s > q(14, 10));
+    // formal rules still apply to uncertified generators
+    assert!((&s - &s).is_zero());
+    assert_eq!(s.exp(), Real::pi() + r(1));
+    let t = (Real::pi() + r(1)).sqrt().unwrap();
+    assert_eq!(&t * &t, Real::pi() + r(1));
 }
 
 #[test]

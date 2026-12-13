@@ -66,8 +66,35 @@ pub enum GenKind {
     ExpOf(Frac),
     /// The positive n-th root of a positive S (uncertified); R^n reduces to S.
     RootOf(u32, Frac),
+    /// tan(θ/(2n)) for an angle θ registered in the angle table.  Certified
+    /// (witness iθ).  When the angle is subdivided further, older generators
+    /// are rewritten in terms of the newest one by `simplify`.
+    Tan { angle: usize, n: u32 },
+    /// arg(c + d·i) for a Gaussian prime c + d·i, c > d > 0 (certified; witness i·arg).
+    GaussArg(BigInt, BigInt),
+    /// atan(x) for x outside the certified machinery (uncertified angle).
+    AtanOf(Frac),
     /// Anything else: an uncertified opaque value `name(arg)`.
     Opaque { name: String, extra: i64, arg: Frac },
+}
+
+struct Angle {
+    theta: Poly,
+    n: u32,
+    g_id: GenId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum ARef {
+    Pi,
+    Angle(usize),
+    Gen(GenId),
+}
+
+struct ARow {
+    pivot: Key,
+    vec: BTreeMap<Key, BigRational>,
+    combo: BTreeMap<ARef, BigRational>,
 }
 
 pub struct GenInfo {
@@ -92,6 +119,8 @@ struct Row {
 struct Registry {
     gens: Vec<Arc<GenInfo>>,
     rows: Vec<Row>,
+    angles: Vec<Angle>,
+    arows: Vec<ARow>,
 }
 
 fn reg() -> &'static Mutex<Registry> {
@@ -99,8 +128,12 @@ fn reg() -> &'static Mutex<Registry> {
     R.get_or_init(|| Mutex::new(Registry::default()))
 }
 
+fn lock() -> std::sync::MutexGuard<'static, Registry> {
+    reg().lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn info(g: GenId) -> Arc<GenInfo> {
-    reg().lock().unwrap().gens[g as usize].clone()
+    lock().gens[g as usize].clone()
 }
 
 impl Registry {
@@ -117,6 +150,37 @@ impl Registry {
         let mut combo = BTreeMap::new();
         combo.insert(g, BigRational::one());
         self.rows.push(Row { pivot: key, vec, combo });
+    }
+    fn pi_id(&mut self) -> GenId {
+        if let Some(g) = self.gens.iter().find(|g| matches!(g.kind, GenKind::Pi)) {
+            return g.id;
+        }
+        self.push(GenKind::Pi, CR::pi(), true, true)
+    }
+    fn ensure_pi_arow(&mut self) {
+        if self.arows.is_empty() {
+            let pi = self.pi_id();
+            let key: Key = (Monomial::generator(pi), BigInt::one());
+            let mut vec = BTreeMap::new();
+            vec.insert(key.clone(), BigRational::one());
+            let mut combo = BTreeMap::new();
+            combo.insert(ARef::Pi, BigRational::one());
+            self.arows.push(ARow { pivot: key, vec, combo });
+        }
+    }
+    /// Angle row for a generator that *is* an angle (GaussArg, AtanOf).
+    fn add_angle_gen_row(&mut self, g: GenId) {
+        self.ensure_pi_arow();
+        let key: Key = (Monomial::generator(g), BigInt::one());
+        let mut vec = BTreeMap::new();
+        vec.insert(key.clone(), BigRational::one());
+        let mut combo = BTreeMap::new();
+        combo.insert(ARef::Gen(g), BigRational::one());
+        self.arows.push(ARow { pivot: key, vec, combo });
+    }
+    fn tan_cr(&self, theta: &Poly, n: u32) -> CR {
+        let half = self.poly_cr(theta).mul(&CR::from_rational(BigRational::new(1.into(), (2 * n as i64).into())));
+        half.sin().mul(&half.cos().inv())
     }
     fn poly_cr(&self, p: &Poly) -> CR {
         let mut acc: Option<CR> = None;
@@ -136,7 +200,7 @@ impl Registry {
 
 pub fn poly_cr(p: &Poly) -> CR {
     // collect gens first to avoid holding the lock during CR construction (cheap anyway)
-    let r = reg().lock().unwrap();
+    let r = lock();
     r.poly_cr(p)
 }
 
@@ -152,15 +216,11 @@ pub fn frac_cr(f: &Frac) -> CR {
 // generator constructors
 
 pub fn pi() -> GenId {
-    let mut r = reg().lock().unwrap();
-    if let Some(g) = r.gens.iter().find(|g| matches!(g.kind, GenKind::Pi)) {
-        return g.id;
-    }
-    r.push(GenKind::Pi, CR::pi(), true, true)
+    lock().pi_id()
 }
 
 fn log_int(n: &BigInt, prime: bool) -> GenId {
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     if let Some(g) = r.gens.iter().find(|g| matches!(&g.kind, GenKind::LogInt(m) if m == n)) {
         return g.id;
     }
@@ -171,7 +231,7 @@ fn log_int(n: &BigInt, prime: bool) -> GenId {
 
 fn log_gen(h: GenId) -> GenId {
     {
-        let r = reg().lock().unwrap();
+        let r = lock();
         if let Some(g) = r.gens.iter().find(|g| matches!(&g.kind, GenKind::LogGen(k) if *k == h)) {
             return g.id;
         }
@@ -180,7 +240,7 @@ fn log_gen(h: GenId) -> GenId {
     let cr = hi.cr.ln();
     // sign of log h = sign of h - 1
     let positive = cr.sign_limited(-(crate::uncertified_limit() as i64)) == Some(1);
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     if let Some(g) = r.gens.iter().find(|g| matches!(&g.kind, GenKind::LogGen(k) if *k == h)) {
         return g.id;
     }
@@ -192,7 +252,7 @@ fn log_gen(h: GenId) -> GenId {
 /// An uncertified opaque generator `name(arg)`; deduplicated by formal equality of `arg`.
 pub fn opaque(name: &str, extra: i64, arg: &Frac, cr: CR) -> GenId {
     {
-        let r = reg().lock().unwrap();
+        let r = lock();
         for g in &r.gens {
             if let GenKind::Opaque { name: n, extra: e, arg: a } = &g.kind {
                 if n == name && *e == extra && a.formally_eq(arg) {
@@ -202,7 +262,7 @@ pub fn opaque(name: &str, extra: i64, arg: &Frac, cr: CR) -> GenId {
         }
     }
     let positive = cr.sign_limited(-(crate::uncertified_limit() as i64)) == Some(1);
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     for g in &r.gens {
         if let GenKind::Opaque { name: n, extra: e, arg: a } = &g.kind {
             if n == name && *e == extra && a.formally_eq(arg) {
@@ -300,7 +360,7 @@ fn axpy_g(y: &mut BTreeMap<GenId, BigRational>, a: &BigRational, x: &BTreeMap<Ge
 fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
     let p = x.as_poly()?;
     let mut v = coords(p)?;
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     let mut combo: BTreeMap<GenId, BigRational> = BTreeMap::new();
     for row in &r.rows {
         if let Some(c) = v.get(&row.pivot).cloned() {
@@ -362,7 +422,7 @@ pub fn exp_frac(x: &Frac, result_cr: &CR) -> Frac {
     }
     // uncertified: exp of something outside the machinery; dedupe up to rational multiples
     let candidates: Vec<(GenId, Frac)> = {
-        let r = reg().lock().unwrap();
+        let r = lock();
         r.gens.iter().filter_map(|g| if let GenKind::ExpOf(y) = &g.kind { Some((g.id, y.clone())) } else { None }).collect()
     };
     if !candidates.is_empty() {
@@ -383,7 +443,7 @@ pub fn exp_frac(x: &Frac, result_cr: &CR) -> Frac {
             }
         }
     }
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     let id = r.push(GenKind::ExpOf(x.clone()), result_cr.clone(), false, true);
     Frac::generator(id)
 }
@@ -485,7 +545,7 @@ pub fn ln_frac(x: &Frac, result_cr: &CR) -> Frac {
 
 fn log_of(s: &Frac, cr: CR) -> GenId {
     {
-        let r = reg().lock().unwrap();
+        let r = lock();
         for g in &r.gens {
             if let GenKind::LogOf(t) = &g.kind {
                 if t.formally_eq(s) {
@@ -495,7 +555,7 @@ fn log_of(s: &Frac, cr: CR) -> GenId {
         }
     }
     let positive = cr.sign_limited(-(crate::uncertified_limit() as i64)) == Some(1);
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     for g in &r.gens {
         if let GenKind::LogOf(t) = &g.kind {
             if t.formally_eq(s) {
@@ -546,7 +606,7 @@ pub fn root_frac(x: &Frac, n: u32, result_cr: Option<CR>) -> Frac {
         }
     }
     {
-        let r = reg().lock().unwrap();
+        let r = lock();
         for g in &r.gens {
             if let GenKind::RootOf(k, t) = &g.kind {
                 if *k == n && t.formally_eq(x) {
@@ -559,15 +619,78 @@ pub fn root_frac(x: &Frac, n: u32, result_cr: Option<CR>) -> Frac {
         let b = frac_cr(x);
         if n == 2 { b.sqrt() } else { b.ln().mul(&CR::from_rational(q.clone())).exp() }
     });
-    let mut r = reg().lock().unwrap();
+    let mut r = lock();
     let id = r.push(GenKind::RootOf(n, x.clone()), cr, false, true);
     Frac::generator(id)
 }
 
-/// Apply the reduction rules `root_n(S)^e -> root_n(S)^(e mod n) · S^floor(e/n)`.
+/// (Re, Im) of (1 + i v)^m as polynomials in the generator v.
+fn one_plus_iv_pow(v: GenId, m: u64) -> (Poly, Poly) {
+    let mut re = Poly::zero();
+    let mut im = Poly::zero();
+    let mut binom = BigInt::one();
+    for j in 0..=m {
+        let mono = Monomial::generator(v).pow(&BigRational::from_integer(BigInt::from(j)));
+        let sign = if (j / 2) % 2 == 0 { 1 } else { -1 };
+        let c = Alg::Rat(BigRational::from_integer(&binom * BigInt::from(sign)));
+        if j % 2 == 0 {
+            re = re.add(&Poly::term(mono, c));
+        } else {
+            im = im.add(&Poly::term(mono, c));
+        }
+        binom = binom * BigInt::from(m - j) / BigInt::from(j + 1);
+    }
+    (re, im)
+}
+
+/// Replace generator `g` (integer exponents) by `expr` in `p`.
+fn substitute(p: &Poly, g: GenId, expr: &Frac) -> Frac {
+    let mut acc = Frac::int(0);
+    for (m, c) in &p.terms {
+        let e = m.exponent_of(g);
+        let rest = Monomial(m.0.iter().filter(|(h, _)| *h != g).cloned().collect());
+        let mut t = Frac::from_poly(Poly::term(rest, c.clone()));
+        if !e.is_zero() {
+            let k = e.to_integer().to_i64().expect("integer exponent");
+            t = t.mul(&expr.powi(k));
+        }
+        acc = acc.add(&t);
+    }
+    acc
+}
+
+/// Apply the reduction rules: `root_n(S)^e -> root_n(S)^(e mod n) · S^floor(e/n)`,
+/// and rewrite outdated `tan(θ/2n)` generators in terms of the newest one.
 pub fn simplify(f: Frac) -> Frac {
-    let roots: BTreeMap<GenId, (u32, Frac)> = f
-        .gens()
+    let gens = f.gens();
+    if gens.is_empty() {
+        return f;
+    }
+    // outdated tan generators
+    let subs: Vec<(GenId, Frac)> = {
+        let r = lock();
+        gens.iter()
+            .filter_map(|g| match &r.gens[*g as usize].kind {
+                GenKind::Tan { angle, n } if r.angles[*angle].n != *n => {
+                    let a = &r.angles[*angle];
+                    let m = (a.n / n) as u64;
+                    let (re, im) = one_plus_iv_pow(a.g_id, m);
+                    Some((*g, Frac::from_poly(im).div(&Frac::from_poly(re))))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    if !subs.is_empty() {
+        let mut num = Frac::from_poly(f.num.clone());
+        let mut den = Frac::from_poly(f.den.clone());
+        for (g, e) in &subs {
+            num = num.as_poly().map(|p| substitute(p, *g, e)).unwrap_or_else(|| substitute(&num.num, *g, e).div(&substitute(&num.den, *g, e)));
+            den = den.as_poly().map(|p| substitute(p, *g, e)).unwrap_or_else(|| substitute(&den.num, *g, e).div(&substitute(&den.den, *g, e)));
+        }
+        return simplify(num.div(&den));
+    }
+    let roots: BTreeMap<GenId, (u32, Frac)> = gens
         .into_iter()
         .filter_map(|g| match &info(g).kind {
             GenKind::RootOf(n, s) => Some((g, (*n, s.clone()))),
@@ -609,6 +732,269 @@ pub fn simplify(f: Frac) -> Frac {
     simplify(n.div(&d))
 }
 
+// ---------------------------------------------------------------------------
+// trigonometry
+
+type Cx = (Frac, Frac);
+
+fn cx_mul(a: &Cx, b: &Cx) -> Cx {
+    (a.0.mul(&b.0).sub(&a.1.mul(&b.1)), a.0.mul(&b.1).add(&a.1.mul(&b.0)))
+}
+
+fn cx_pow(a: &Cx, e: i64) -> Cx {
+    let mut base = if e < 0 { (a.0.clone(), a.1.neg()) } else { a.clone() }; // |a| = 1: inverse = conjugate
+    let mut e = e.unsigned_abs();
+    let mut acc: Cx = (Frac::int(1), Frac::int(0));
+    while e > 0 {
+        if e & 1 == 1 {
+            acc = cx_mul(&acc, &base);
+        }
+        e >>= 1;
+        if e > 0 {
+            base = cx_mul(&base, &base);
+        }
+    }
+    acc
+}
+
+enum Factor {
+    Pi(BigRational),
+    Tan { g_id: GenId, k: i64 },
+    Gauss { c: BigInt, d: BigInt, q: BigRational, cr: CR },
+    Atan { x: Frac, q: BigRational },
+}
+
+/// Reduce an angle against the angle table; returns the factors of e^{ix}.
+fn trig_reduce(x: &Frac) -> Option<Vec<Factor>> {
+    let p = x.as_poly()?;
+    let mut v = coords(p)?;
+    // multiple-angle expansions have degree ~ numerator * denominator; keep them small
+    if v.values().any(|q| q.numer().bits() + q.denom().bits() > 24) {
+        return None;
+    }
+    let mut r = lock();
+    r.ensure_pi_arow();
+    let mut combo: BTreeMap<ARef, BigRational> = BTreeMap::new();
+    for row in &r.arows {
+        if let Some(c) = v.get(&row.pivot).cloned() {
+            axpy(&mut v, &-c.clone(), &row.vec);
+            for (k, q) in &row.combo {
+                let e = combo.entry(*k).or_insert_with(BigRational::zero);
+                *e += &c * q;
+                if e.is_zero() {
+                    combo.remove(k);
+                }
+            }
+        }
+    }
+    if !v.is_empty() {
+        let (lead, c) = v.iter().next().map(|(k, c)| (k.clone(), c.clone())).unwrap();
+        let unit: BTreeMap<Key, BigRational> = v.iter().map(|(k, q)| (k.clone(), q / &c)).collect();
+        let theta = coords_to_poly(&unit);
+        let certified = theta.gens().iter().all(|g| r.gens[*g as usize].certified);
+        let idx = r.angles.len();
+        let cr = r.tan_cr(&theta, 1);
+        let g_id = r.push(GenKind::Tan { angle: idx, n: 1 }, cr, certified, false);
+        r.angles.push(Angle { theta, n: 1, g_id });
+        for row in r.arows.iter_mut() {
+            if let Some(f) = row.vec.get(&lead).cloned() {
+                axpy(&mut row.vec, &-f.clone(), &unit);
+                let e = row.combo.entry(ARef::Angle(idx)).or_insert_with(BigRational::zero);
+                *e -= f;
+            }
+        }
+        let mut combo1 = BTreeMap::new();
+        combo1.insert(ARef::Angle(idx), BigRational::one());
+        r.arows.push(ARow { pivot: lead, vec: unit, combo: combo1 });
+        *combo.entry(ARef::Angle(idx)).or_insert_with(BigRational::zero) += c;
+    }
+    let mut out = vec![];
+    for (k, q) in combo {
+        match k {
+            ARef::Pi => out.push(Factor::Pi(q)),
+            ARef::Angle(a) => {
+                // need n with n*q integer
+                let b = q.denom().to_u32()?;
+                if q.numer().bits() > 12 || b > 64 {
+                    return None;
+                }
+                let n = r.angles[a].n;
+                if n % b != 0 {
+                    let n2 = num_integer::Integer::lcm(&n, &b);
+                    let theta = r.angles[a].theta.clone();
+                    let certified = r.gens[r.angles[a].g_id as usize].certified;
+                    let cr = r.tan_cr(&theta, n2);
+                    let g_id = r.push(GenKind::Tan { angle: a, n: n2 }, cr, certified, false);
+                    r.angles[a].n = n2;
+                    r.angles[a].g_id = g_id;
+                }
+                let n = r.angles[a].n;
+                let kk = (&q * BigRational::from_integer(BigInt::from(2 * n as i64))).to_integer().to_i64()?;
+                if kk.unsigned_abs() > 512 {
+                    return None;
+                }
+                out.push(Factor::Tan { g_id: r.angles[a].g_id, k: kk });
+            }
+            ARef::Gen(g) => match &r.gens[g as usize].kind {
+                GenKind::GaussArg(c, d) => out.push(Factor::Gauss { c: c.clone(), d: d.clone(), q, cr: r.gens[g as usize].cr.clone() }),
+                GenKind::AtanOf(x) => out.push(Factor::Atan { x: x.clone(), q }),
+                _ => unreachable!(),
+            },
+        }
+    }
+    Some(out)
+}
+
+/// (cos x, sin x) in canonical form, if x is inside the machinery.
+pub fn trig_frac(x: &Frac) -> Option<(Frac, Frac)> {
+    let factors = trig_reduce(x)?;
+    let mut acc: Cx = (Frac::int(1), Frac::int(0));
+    for f in factors {
+        let z: Cx = match f {
+            Factor::Pi(q) => (Frac::constant(Alg::cos_pi(&q)), Frac::constant(Alg::cos_pi(&(BigRational::new(1.into(), 2.into()) - q)))),
+            Factor::Tan { g_id, k } => {
+                // e^{i k φ} = (1 + i v)^k / (1 + v^2)^(k/2), k even
+                let (re, im) = one_plus_iv_pow(g_id, k.unsigned_abs());
+                let one_v2 = Poly::constant(Alg::one()).add(&Poly::term(Monomial::generator(g_id).pow(&BigRational::from_integer(2.into())), Alg::one()));
+                let den = Frac::from_poly(one_v2.powi(k.unsigned_abs() / 2));
+                let im = if k < 0 { im.neg() } else { im };
+                (Frac::from_poly(re).div(&den), Frac::from_poly(im).div(&den))
+            }
+            Factor::Gauss { c, d, q, cr } => {
+                let p = &c * &c + &d * &d;
+                let a = q.numer().to_i64()?;
+                let b = q.denom().to_usize()?;
+                // (c + d i)^|a|
+                let (mut re, mut im) = (BigInt::one(), BigInt::zero());
+                for _ in 0..a.unsigned_abs() {
+                    let nr = &re * &c - &im * &d;
+                    let ni = &re * &d + &im * &c;
+                    re = nr;
+                    im = ni;
+                }
+                if a < 0 {
+                    im = -im;
+                }
+                let norm = Alg::Rat(BigRational::from_integer(p.clone())).pow_rational(&BigRational::new(a.abs().into(), 2.into()))?;
+                if b == 1 {
+                    (Frac::constant(Alg::Rat(BigRational::from_integer(re)).div(&norm)), Frac::constant(Alg::Rat(BigRational::from_integer(im)).div(&norm)))
+                } else {
+                    // cos(qA) is a root of T_b(y) = re / p^(a/2)
+                    let t = crate::poly::chebyshev_t(b);
+                    let poly = if a % 2 == 0 {
+                        let s = p.pow((a.unsigned_abs() / 2) as u32);
+                        let mut q2 = crate::poly::scale(&t, &s);
+                        q2[0] -= &re;
+                        q2
+                    } else {
+                        let s = p.pow(a.unsigned_abs() as u32);
+                        let mut q2 = crate::poly::scale(&crate::poly::mul(&t, &t), &s);
+                        q2[0] -= &re * &re;
+                        q2
+                    };
+                    let angle_cr = cr.mul(&CR::from_rational(q.clone()));
+                    let cosv = Alg::from_poly_cr(&poly, angle_cr.cos());
+                    let sinv = Alg::one().sub(&cosv.mul(&cosv)).nth_root(2)?;
+                    let sinv = if angle_cr.sin().sign_nonzero() < 0 { sinv.neg() } else { sinv };
+                    (Frac::constant(cosv), Frac::constant(sinv))
+                }
+            }
+            Factor::Atan { x, q } => {
+                if !q.is_integer() {
+                    return None;
+                }
+                let k = q.to_integer().to_i64()?;
+                let s = root_frac(&Frac::int(1).add(&x.mul(&x)), 2, None);
+                let base = (Frac::int(1).div(&s), x.div(&s));
+                cx_pow(&base, k)
+            }
+        };
+        acc = cx_mul(&acc, &z);
+    }
+    Some((simplify(acc.0), simplify(acc.1)))
+}
+
+fn gauss_arg(c: &BigInt, d: &BigInt) -> GenId {
+    let mut r = lock();
+    if let Some(g) = r.gens.iter().find(|g| matches!(&g.kind, GenKind::GaussArg(a, b) if a == c && b == d)) {
+        return g.id;
+    }
+    let cr = CR::from_rational(BigRational::new(d.clone(), c.clone())).atan();
+    let id = r.push(GenKind::GaussArg(c.clone(), d.clone()), cr, true, true);
+    r.add_angle_gen_row(id);
+    id
+}
+
+/// atan of a rational, exactly decomposed over arguments of Gaussian primes.
+fn atan_rational(x: &BigRational) -> Option<Frac> {
+    if x.is_zero() {
+        return Some(Frac::int(0));
+    }
+    let (mut za, mut zb) = (x.denom().clone(), x.numer().clone()); // z = a + b i, a > 0
+    let norm = &za * &za + &zb * &zb;
+    let (fs, complete) = ntheory::factor(&norm);
+    if !complete {
+        return None;
+    }
+    let mut acc = Frac::int(0);
+    let mut approx = CR::from_int(0);
+    for (p, f) in fs {
+        if (&p % 4u32) != BigInt::one() {
+            continue;
+        }
+        let (c, d) = ntheory::two_squares(&p);
+        // count factors of (c + d i) in z
+        let mut count = 0i64;
+        loop {
+            // z * conj(c + d i) = (a c + b d) + (b c - a d) i
+            let wr = &za * &c + &zb * &d;
+            let wi = &zb * &c - &za * &d;
+            if (&wr % &p).is_zero() && (&wi % &p).is_zero() {
+                za = wr / &p;
+                zb = wi / &p;
+                count += 1;
+            } else {
+                break;
+            }
+        }
+        let m = 2 * count - f as i64; // exponent of (c+di) minus exponent of its conjugate
+        if m != 0 {
+            let g = gauss_arg(&c, &d);
+            acc = acc.add(&Frac::from_poly(Poly::term(Monomial::generator(g), Alg::from_int(m))));
+            approx = approx.add(&info(g).cr.mul(&CR::from_int(m)));
+        }
+    }
+    // remaining part is a unit times (1+i)^e times real primes: a multiple of π/4
+    let diff = CR::from_rational(x.clone()).atan().sub(&approx).mul(&CR::pi().inv()).mul(&CR::from_int(4));
+    let k = crate::cr::shift_round(&diff.appr(-10), -10);
+    let pi = Frac::generator(pi());
+    Some(acc.add(&pi.mul(&Frac::rational(BigRational::new(k, 4.into())))))
+}
+
+/// atan(x).  `result_cr` approximates the result.
+pub fn atan_frac(x: &Frac, result_cr: &CR) -> Frac {
+    if let Some(Alg::Rat(q)) = x.as_constant() {
+        if let Some(f) = atan_rational(&q) {
+            return f;
+        }
+    }
+    {
+        let r = lock();
+        for g in &r.gens {
+            if let GenKind::AtanOf(y) = &g.kind {
+                if y.formally_eq(x) {
+                    return Frac::generator(g.id);
+                }
+            }
+        }
+    }
+    let positive = result_cr.sign_limited(-(crate::uncertified_limit() as i64)) == Some(1);
+    let mut r = lock();
+    let id = r.push(GenKind::AtanOf(x.clone()), result_cr.clone(), false, positive);
+    r.add_angle_gen_row(id);
+    Frac::generator(id)
+}
+
 impl GenInfo {
     /// Human readable form of the generator.
     pub fn display_atom(&self) -> String {
@@ -634,6 +1020,13 @@ impl GenInfo {
                     format!("root{n}({x})")
                 }
             }
+            GenKind::Tan { angle, n } => {
+                let theta = lock().angles[*angle].theta.clone();
+                let wrap = if theta.terms.len() > 1 { format!("({theta})") } else { format!("{theta}") };
+                format!("tan({wrap}/{})", 2 * n)
+            }
+            GenKind::GaussArg(c, d) => format!("atan({d}/{c})"),
+            GenKind::AtanOf(x) => format!("atan({x})"),
             GenKind::Opaque { name, extra, arg } => {
                 if name == "root" {
                     if *extra == 2 {
@@ -651,7 +1044,7 @@ impl GenInfo {
 
 /// Number of registered generators (for diagnostics).
 pub fn count() -> usize {
-    reg().lock().unwrap().gens.len()
+    lock().gens.len()
 }
 
 #[allow(dead_code)]
