@@ -257,6 +257,8 @@ impl Alg {
         match (self, o) {
             (Alg::Rat(a), Alg::Rat(b)) => Alg::Rat(a + b),
             (Alg::Rat(r), x) | (x, Alg::Rat(r)) if r.is_zero() => x.clone(),
+            (Alg::Irr(_), Alg::Irr(_)) if self.eq_exact(&o.neg()) => Alg::zero(),
+            (Alg::Irr(_), Alg::Irr(_)) if self.eq_exact(o) => self.mul(&Alg::from_int(2)),
             _ => {
                 let p = poly::sum_poly(&self.poly(), &o.poly());
                 Alg::from_poly_cr(&p, self.cr().add(&o.cr()))
@@ -273,6 +275,19 @@ impl Alg {
             (Alg::Rat(a), Alg::Rat(b)) => Alg::Rat(a * b),
             (Alg::Rat(r), _) | (_, Alg::Rat(r)) if r.is_zero() => Alg::zero(),
             (Alg::Rat(r), x) | (x, Alg::Rat(r)) if r.is_one() => x.clone(),
+            (Alg::Irr(x), Alg::Irr(y)) if Arc::ptr_eq(x, y) => self.powi(2),
+            (Alg::Rat(r), Alg::Irr(x)) | (Alg::Irr(x), Alg::Rat(r)) => {
+                // scale: roots of p(x/r): coefficients p_i * v^i * u^(d-i) for r = u/v
+                let (u, v) = (r.numer(), r.denom());
+                let d = x.poly.len() - 1;
+                let p: IPoly = x.poly.iter().enumerate().map(|(i, c)| c * v.pow(i as u32) * u.pow((d - i) as u32)).collect();
+                Alg::Irr(Arc::new(AlgNum {
+                    poly: poly::primitive(&p),
+                    cr: x.cr.mul(&CR::from_rational(r.clone())),
+                    sturm: OnceLock::new(),
+                    iso: OnceLock::new(),
+                }))
+            }
             _ => {
                 let p = poly::prod_poly(&poly::strip_x(&self.poly()), &poly::strip_x(&o.poly()));
                 Alg::from_poly_cr(&p, self.cr().mul(&o.cr()))
@@ -306,6 +321,16 @@ impl Alg {
         }
         if let Alg::Rat(r) = self {
             return Alg::Rat(r.pow(e as i32));
+        }
+        if e == 0 {
+            return Alg::one();
+        }
+        if e == 1 {
+            return self.clone();
+        }
+        if e <= 64 {
+            let p = poly::pow_poly(&self.poly(), e as usize);
+            return Alg::from_poly_cr(&p, self.cr().powi(e));
         }
         let mut result = Alg::one();
         let mut base = self.clone();
@@ -364,7 +389,13 @@ impl Alg {
     pub fn cmp(&self, o: &Alg) -> Ordering {
         match (self, o) {
             (Alg::Rat(a), Alg::Rat(b)) => a.cmp(b),
-            _ => self.sub(o).signum().cmp(&0),
+            _ => {
+                if self.eq_exact(o) {
+                    Ordering::Equal
+                } else {
+                    self.cr().sub(&o.cr()).sign_nonzero().cmp(&0)
+                }
+            }
         }
     }
 
@@ -376,12 +407,32 @@ impl Alg {
                 if Arc::ptr_eq(a, b) {
                     return true;
                 }
-                // equal numbers share a root: quick reject via gcd of polynomials
+                // equal numbers are common roots of both polynomials
                 let g = poly::gcd(&a.poly, &b.poly);
                 if poly::degree(&g) == 0 {
                     return false;
                 }
-                self.sub(o).is_zero()
+                let gs = poly::sturm(&g);
+                let (alo, ahi) = a.isolating_interval().clone();
+                let (blo, bhi) = b.isolating_interval().clone();
+                if poly::count_roots(&gs, &alo, &ahi) != 1 || poly::count_roots(&gs, &blo, &bhi) != 1 {
+                    return false;
+                }
+                // both are roots of g; a is the only root of g in (alo, ahi]
+                // (b is irrational, so it never equals an endpoint)
+                let mut p = -8i64;
+                loop {
+                    let n = b.cr.appr(p);
+                    let lo = dyadic(&(&n - 1), p);
+                    let hi = dyadic(&(&n + 1), p);
+                    if hi <= alo || lo >= ahi {
+                        return false;
+                    }
+                    if lo > alo && hi < ahi {
+                        return true;
+                    }
+                    p *= 2;
+                }
             }
         }
     }

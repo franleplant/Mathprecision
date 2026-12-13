@@ -2,7 +2,7 @@
 
 use crate::algebraic::Alg;
 use crate::cr::CR;
-use crate::field::{Frac, Monomial, Poly};
+use crate::field::{Frac, Monomial};
 use crate::float;
 use crate::gens::{self, GenId};
 use crate::poly;
@@ -63,6 +63,7 @@ fn rat(n: i64, d: i64) -> BigRational {
 
 impl Real {
     fn make(f: Frac, cr: CR) -> Real {
+        let f = gens::simplify(f);
         let cr = match f.as_constant() {
             Some(c) => c.cr(),
             None => cr,
@@ -276,15 +277,8 @@ impl Real {
             return Ok(Real::from_alg(c.nth_root(n).unwrap()));
         }
         let cr = if n == 2 { self.cr.sqrt() } else { self.cr.ln().mul(&CR::from_rational(rat(1, n as i64))).exp() };
-        if let Some((m, c)) = self.f.as_poly().and_then(|p| p.single_term()) {
-            if m.0.iter().all(|(g, _)| gens::info(*g).positive) && c.signum() > 0 {
-                let q = rat(1, n as i64);
-                let f = Frac::from_poly(Poly::term(m.pow(&q), c.nth_root(n).unwrap()));
-                return Ok(Real::make(f, cr));
-            }
-        }
-        let g = gens::opaque("root", n as i64, &self.f, cr);
-        Ok(Real::from_gen(g))
+        let f = gens::root_frac(&self.f, n, Some(cr.clone()));
+        Ok(Real::make(f, cr))
     }
     pub fn sqrt(&self) -> Result<Real> {
         self.nth_root(2)
@@ -308,10 +302,7 @@ impl Real {
 
     pub fn exp(&self) -> Real {
         let cr = self.cr.exp();
-        match gens::exp_of(&self.f) {
-            Some(f) => Real::make(f, cr),
-            None => Real::from_gen(gens::opaque("exp", 0, &self.f, cr)),
-        }
+        Real::make(gens::exp_frac(&self.f, &cr), cr)
     }
     /// Natural logarithm (requires `self > 0`).
     pub fn ln(&self) -> Result<Real> {
@@ -319,10 +310,7 @@ impl Real {
             return Err(Error::Domain("logarithm of a non-positive number"));
         }
         let cr = self.cr.ln();
-        Ok(match gens::ln_of(&self.f) {
-            Some(f) => Real::make(f, cr),
-            None => Real::from_gen(gens::opaque("log", 0, &self.f, cr)),
-        })
+        Ok(Real::make(gens::ln_frac(&self.f, &cr), cr))
     }
     /// Logarithm in base `b`.
     pub fn log(&self, b: &Real) -> Result<Real> {

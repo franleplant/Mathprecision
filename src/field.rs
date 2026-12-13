@@ -51,6 +51,49 @@ impl Monomial {
     pub fn inv(&self) -> Monomial {
         self.pow(&-BigRational::one())
     }
+    /// Drop zero exponents.
+    pub fn clean(self) -> Monomial {
+        Monomial(self.0.into_iter().filter(|(_, e)| !e.is_zero()).collect())
+    }
+    /// Lexicographic term order (compatible with multiplication).
+    pub fn lex_cmp(&self, o: &Monomial) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let (mut i, mut j) = (0, 0);
+        let zero = BigRational::zero();
+        loop {
+            let a = self.0.get(i);
+            let b = o.0.get(j);
+            let (ea, eb) = match (a, b) {
+                (None, None) => return Ordering::Equal,
+                (Some((g, e)), None) => {
+                    i += 1;
+                    let _ = g;
+                    (e, &zero)
+                }
+                (None, Some((_, e))) => {
+                    j += 1;
+                    (&zero, e)
+                }
+                (Some((ga, ea)), Some((gb, eb))) => {
+                    if ga == gb {
+                        i += 1;
+                        j += 1;
+                        (ea, eb)
+                    } else if ga < gb {
+                        i += 1;
+                        (ea, &zero)
+                    } else {
+                        j += 1;
+                        (&zero, eb)
+                    }
+                }
+            };
+            match ea.cmp(eb) {
+                Ordering::Equal => continue,
+                c => return c,
+            }
+        }
+    }
     pub fn exponent_of(&self, g: GenId) -> BigRational {
         self.0.iter().find(|(h, _)| *h == g).map(|(_, e)| e.clone()).unwrap_or_else(BigRational::zero)
     }
@@ -165,13 +208,84 @@ impl Poly {
         }
         result
     }
+    /// The leading term in lexicographic order (panics on zero).
+    pub fn lex_leading_term(&self) -> (Monomial, Alg) {
+        let (m, c) = self.terms.iter().max_by(|a, b| a.0.lex_cmp(b.0)).expect("nonzero");
+        (m.clone(), c.clone())
+    }
     pub fn gens(&self) -> BTreeSet<GenId> {
         self.terms.keys().flat_map(|m| m.0.iter().map(|(g, _)| *g)).collect()
     }
     /// Formal structural equality (coefficients compared exactly).
     pub fn formally_eq(&self, o: &Poly) -> bool {
-        self.sub(o).is_zero()
+        // coefficients are never zero, so the monomial sets must agree
+        self.terms.len() == o.terms.len()
+            && self.terms.keys().eq(o.terms.keys())
+            && self.terms.values().zip(o.terms.values()).all(|(a, b)| a.eq_exact(b))
     }
+}
+
+/// Exact `n`-th root of a polynomial, if it is a perfect `n`-th power
+/// (with real coefficients; even roots need a positive leading coefficient).
+pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
+    if s.is_zero() {
+        return Some(Poly::zero());
+    }
+    if n == 1 {
+        return Some(s.clone());
+    }
+    let nq = BigRational::from_integer(BigInt::from(n));
+    let q = BigRational::new(BigInt::one(), BigInt::from(n));
+    let (lm, lc) = s.lex_leading_term();
+    let tc = lc.nth_root(n)?;
+    let tm = lm.pow(&q);
+    // exponent bounds (Newton polytope of the root is that of s scaled by 1/n)
+    let mut lo: BTreeMap<GenId, BigRational> = BTreeMap::new();
+    let mut hi: BTreeMap<GenId, BigRational> = BTreeMap::new();
+    let all_gens = s.gens();
+    for m in s.terms.keys() {
+        for g in &all_gens {
+            let e = m.exponent_of(*g) / &nq;
+            let l = lo.entry(*g).or_insert_with(|| e.clone());
+            if e < *l {
+                *l = e.clone();
+            }
+            let h = hi.entry(*g).or_insert_with(|| e.clone());
+            if e > *h {
+                *h = e;
+            }
+        }
+    }
+    let denom = tc.powi(n as i64 - 1).mul(&Alg::Rat(nq.clone()));
+    let tm_pow = tm.pow(&(BigRational::from_integer(BigInt::from(n as i64 - 1))));
+    let mut t = Poly::term(tm.clone(), tc.clone());
+    let mut last = tm;
+    for _ in 0..(4 * s.terms.len() + 16) {
+        let r = s.sub(&t.powi(n as u64));
+        if r.is_zero() {
+            return Some(t);
+        }
+        let (rm, rc) = r.lex_leading_term();
+        let m_new = rm.mul(&tm_pow.inv());
+        if m_new.lex_cmp(&last) != std::cmp::Ordering::Less {
+            return None;
+        }
+        for g in m_new.0.iter().map(|(g, _)| g) {
+            if !all_gens.contains(g) {
+                return None;
+            }
+        }
+        for g in &all_gens {
+            let e = m_new.exponent_of(*g);
+            if e < lo[g] || e > hi[g] {
+                return None;
+            }
+        }
+        let c_new = rc.div(&denom);
+        t = t.add(&Poly::term(m_new.clone(), c_new));
+        last = m_new;
+    }
+    None
 }
 
 /// A formal quotient `num / den`, `den` formally non-zero.
@@ -208,9 +322,10 @@ impl Frac {
         }
         // num = k * den for a constant k?
         if num.terms.len() == den.terms.len() {
-            let (m1, c1) = num.terms.iter().next().unwrap();
-            let (m2, c2) = den.terms.iter().next().unwrap();
-            if m1 == m2 && num.terms.keys().eq(den.terms.keys()) {
+            if num.terms.keys().eq(den.terms.keys()) {
+                // pick the cheapest coefficient pair to compute the ratio
+                let m = den.terms.iter().min_by_key(|(m, c)| (c.degree(), num.terms[*m].degree())).unwrap().0;
+                let (c1, c2) = (&num.terms[m], &den.terms[m]);
                 let k = c1.div(c2);
                 if num.formally_eq(&den.scale(&k)) {
                     return Frac::constant(k);
@@ -268,6 +383,9 @@ impl Frac {
         s
     }
     pub fn formally_eq(&self, o: &Frac) -> bool {
+        if self.den.formally_eq(&o.den) {
+            return self.num.formally_eq(&o.num);
+        }
         self.num.mul(&o.den).formally_eq(&o.num.mul(&self.den))
     }
     /// True if all generators are certified algebraically independent.

@@ -393,6 +393,20 @@ pub fn prod_poly(p: &[BigInt], q: &[BigInt]) -> IPoly {
     squarefree(&interpolate(&vals))
 }
 
+/// Polynomial whose roots include alpha^k for every root alpha of p.
+pub fn pow_poly(p: &[BigInt], k: usize) -> IPoly {
+    let d = degree(p);
+    let vals: Vec<BigInt> = (0..=d)
+        .map(|x0| {
+            let mut q = vec![BigInt::zero(); k + 1];
+            q[0] = BigInt::from(x0);
+            q[k] = BigInt::from(-1);
+            resultant(p, &q)
+        })
+        .collect();
+    squarefree(&interpolate(&vals))
+}
+
 /// p(x^n)
 pub fn compose_pow(p: &[BigInt], n: usize) -> IPoly {
     let mut r = vec![BigInt::zero(); (p.len() - 1) * n + 1];
