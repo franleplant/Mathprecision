@@ -573,7 +573,8 @@ fn one_plus_iv_pow(v: GenId, m: u64) -> (Poly, Poly) {
 }
 
 /// Replace generator `g` (integer exponents) by `num/den` in `p`, over the
-/// common denominator `den^(kmax - kmin)` (one fraction, not a sum of them).
+/// common denominator `num^max(-kmin, 0) · den^max(kmax, 0)` (one fraction,
+/// not a sum of them).
 fn substitute(p: &Poly, g: GenId, num: &Poly, den: &Poly) -> Frac {
     let exps: Vec<i64> = p.terms.keys().map(|m| m.exponent_of(g).to_integer().to_i64().expect("integer exponent")).collect();
     let (kmin, kmax) = (*exps.iter().min().unwrap_or(&0), *exps.iter().max().unwrap_or(&0));
@@ -584,15 +585,34 @@ fn substitute(p: &Poly, g: GenId, num: &Poly, den: &Poly) -> Frac {
         np.push(np[i].mul(num));
         dp.push(dp[i].mul(den));
     }
-    let mut acc = Poly::zero();
+    // group the g-free parts by exponent of g, so each power product is formed once
+    let mut buckets = vec![Poly::zero(); span + 1];
     for ((m, c), k) in p.terms.iter().zip(&exps) {
         let rest = Monomial(m.0.iter().filter(|(h, _)| *h != g).cloned().collect());
         let j = (k - kmin) as usize;
-        acc = acc.add(&Poly::term(rest, c.clone()).mul(&np[j]).mul(&dp[span - j]));
+        buckets[j] = buckets[j].add(&Poly::term(rest, c.clone()));
     }
-    // p = (num/den)^kmin · acc / den^span
-    let base = Frac::from_poly(num.clone()).div(&Frac::from_poly(den.clone())).powi(kmin);
-    base.mul(&Frac::from_poly(acc).div(&Frac::from_poly(dp[span].clone())))
+    let mut acc = Poly::zero();
+    for (j, b) in buckets.iter().enumerate() {
+        if !b.is_zero() {
+            acc = acc.add(&b.mul(&np[j]).mul(&dp[span - j]));
+        }
+    }
+    // p = acc · num^kmin / den^kmax  (no factor shared by numerator and denominator)
+    let (mut top, mut bot) = (acc, Poly::term(Monomial::one(), Alg::from_int(1)));
+    if kmin >= 0 {
+        top = top.mul(&num.powi(kmin as u64));
+    } else {
+        bot = bot.mul(&num.powi(kmin.unsigned_abs()));
+    }
+    if kmin > 0 {
+        bot = bot.mul(&dp[span].mul(&den.powi(kmin as u64)));
+    } else if kmax >= 0 {
+        bot = bot.mul(&dp[kmax as usize]);
+    } else {
+        top = top.mul(&den.powi(kmax.unsigned_abs()));
+    }
+    Frac::from_poly(top).div(&Frac::from_poly(bot))
 }
 
 /// Apply the reduction rules: `root_n(S)^e -> root_n(S)^(e mod n) · S^floor(e/n)`,
