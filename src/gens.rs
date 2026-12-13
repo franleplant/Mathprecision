@@ -576,7 +576,15 @@ fn one_plus_iv_pow(v: GenId, m: u64) -> (Poly, Poly) {
 /// common denominator `num^max(-kmin, 0) · den^max(kmax, 0)` (one fraction,
 /// not a sum of them).
 fn substitute(p: &Poly, g: GenId, num: &Poly, den: &Poly) -> Frac {
-    let exps: Vec<i64> = p.terms.keys().map(|m| m.exponent_of(g).to_integer().to_i64().expect("integer exponent")).collect();
+    let exps: Vec<i64> = p
+        .terms
+        .keys()
+        .map(|m| {
+            let e = m.exponent_of(g);
+            assert!(e.is_integer(), "substitute: non-integer exponent {e} of generator {g}");
+            e.to_integer().to_i64().expect("exponent fits in i64")
+        })
+        .collect();
     let (kmin, kmax) = (*exps.iter().min().unwrap_or(&0), *exps.iter().max().unwrap_or(&0));
     let span = (kmax - kmin) as usize;
     let mut np = vec![Poly::term(Monomial::one(), Alg::from_int(1))];
@@ -598,7 +606,8 @@ fn substitute(p: &Poly, g: GenId, num: &Poly, den: &Poly) -> Frac {
             acc = acc.add(&b.mul(&np[j]).mul(&dp[span - j]));
         }
     }
-    // p = acc · num^kmin / den^kmax  (no factor shared by numerator and denominator)
+    // p = acc · num^kmin / den^kmax  (the result is not reduced: acc may still
+    // share factors with num^-kmin or den^kmax)
     let (mut top, mut bot) = (acc, Poly::term(Monomial::one(), Alg::from_int(1)));
     if kmin >= 0 {
         top = top.mul(&num.powi(kmin as u64));
@@ -993,4 +1002,34 @@ pub fn count() -> usize {
 #[allow(dead_code)]
 fn _u(x: &BigInt) -> Option<i64> {
     x.to_i64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `substitute` agrees with term-by-term substitution for every sign
+    /// pattern of the exponent range (kmin > 0, kmin < 0 <= kmax, kmax < 0).
+    #[test]
+    fn substitute_matches_termwise() {
+        let g = pi();
+        let v = log_int(&BigInt::from(2), true);
+        let mono = |gv: i64, vv: i64| {
+            Monomial(vec![(g, BigRational::from_integer(gv.into())), (v, BigRational::from_integer(vv.into()))]).clean()
+        };
+        let num = Poly::term(mono(0, 1), Alg::from_int(3)).add(&Poly::constant(Alg::from_int(1)));
+        let den = Poly::term(mono(0, 2), Alg::from_int(1)).sub(&Poly::constant(Alg::from_int(2)));
+        let expr = Frac::from_poly(num.clone()).div(&Frac::from_poly(den.clone()));
+        for exps in [[2i64, 3, 5], [-2, 0, 1], [-3, -2, -1], [0, 0, 0]] {
+            let mut p = Poly::zero();
+            let mut want = Frac::int(0);
+            for (i, k) in exps.iter().enumerate() {
+                let c = Alg::from_int(i as i64 + 1);
+                p = p.add(&Poly::term(mono(*k, i as i64), c.clone()));
+                let rest = Frac::from_poly(Poly::term(mono(0, i as i64), c));
+                want = want.add(&rest.mul(&expr.powi(*k)));
+            }
+            assert!(substitute(&p, g, &num, &den).formally_eq(&want), "exponents {exps:?}");
+        }
+    }
 }

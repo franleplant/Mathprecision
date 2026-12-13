@@ -226,7 +226,8 @@ impl Poly {
 }
 
 /// Exact `n`-th root of a polynomial, if it is a perfect `n`-th power
-/// (with real coefficients; even roots need a positive leading coefficient).
+/// (with real coefficients; even roots need a positive leading coefficient)
+/// whose generators that are not known positive keep integer exponents.
 pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
     if s.is_zero() {
         return Some(Poly::zero());
@@ -263,7 +264,9 @@ pub fn poly_nth_root(s: &Poly, n: u32) -> Option<Poly> {
     for _ in 0..(4 * s.terms.len() + 16) {
         let r = s.sub(&t.powi(n as u64));
         if r.is_zero() {
-            return Some(t);
+            // rational exponents are only allowed on positive generators
+            let ok = t.terms.keys().all(|m| m.0.iter().all(|(g, e)| e.is_integer() || gens::info(*g).positive));
+            return if ok { Some(t) } else { None };
         }
         let (rm, rc) = r.lex_leading_term();
         let m_new = rm.mul(&tm_pow.inv());
