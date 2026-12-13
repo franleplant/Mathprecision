@@ -207,13 +207,13 @@ fn extended_api() {
     assert_eq!(r(1).atan2(&r(-1)).unwrap(), r(3) * &pi / r(4));
     assert_eq!(r(-1).atan2(&r(-1)).unwrap(), r(-3) * &pi / r(4));
     assert_eq!(r(-1).atan2(&r(0)).unwrap(), -&pi / r(2));
-    assert_eq!(r(0).atan2(&r(-5)).unwrap(), pi.clone());
+    assert_eq!(r(0).atan2(&r(-5)).unwrap(), Real::pi());
     assert_eq!(r(0).atan2(&r(0)).unwrap(), r(0));
     assert_eq!(r(3).hypot(&r(4)).unwrap(), r(5));
     assert_eq!(r(10).exp2(), r(1024));
     assert_eq!(q(1, 2).exp2(), r(2).sqrt().unwrap());
-    assert_eq!(r(180).to_radians(), pi.clone());
-    assert_eq!(Real::tau() / r(2), pi.clone());
+    assert_eq!(r(180).to_radians(), Real::pi());
+    assert_eq!(Real::tau() / r(2), Real::pi());
     // rounding family
     assert_eq!(q(5, 2).round(), 3.into());
     assert_eq!(q(-5, 2).round(), (-3).into());
