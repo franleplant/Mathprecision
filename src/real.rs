@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Errors reported by fallible operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +49,36 @@ impl std::error::Error for Error {}
 /// approximation.  The symbolic form decides equality exactly; the
 /// approximation then determines signs and digits, and is guaranteed to
 /// succeed for certified values (see crate docs).
+/// Deferred computation of a canonical symbolic form.
+type Thunk = Box<dyn FnOnce() -> Frac + Send>;
+
+/// The symbolic form of a [`Real`], computed on first use.
+struct Sym {
+    cell: OnceLock<Arc<Frac>>,
+    thunk: Mutex<Option<Thunk>>,
+}
+
+/// Lazy chains longer than this are forced (bounds recursion depth both of
+/// symbolic forcing and of approximation evaluation).
+const MAX_LAZY_DEPTH: u32 = 1000;
+
+/// Precision (bits) of the cheap numerical sign test tried before any
+/// symbolic work.
+const QUICK_SIGN_BITS: i64 = 128;
+
+/// An exact real number.
+///
+/// Every value carries a lazily refined approximation; its canonical symbolic
+/// form is only built when an exact answer needs it (a comparison that the
+/// approximation cannot separate, an equality test, or an inspection method).
 #[derive(Clone)]
 pub struct Real {
-    f: Arc<Frac>,
+    s: Arc<Sym>,
     cr: CR,
+    depth: u32,
+    /// Built from rationals by field operations only (so the symbolic form is
+    /// cheap to compute and rational).
+    rat: bool,
 }
 
 /// Result type of the fallible operations of [`Real`].
@@ -68,20 +94,62 @@ fn rat(n: i64, d: i64) -> BigRational {
 }
 
 impl Real {
-    fn make(f: Frac, cr: CR) -> Self {
-        let f = gens::simplify(f);
+    /// A value whose (already canonical) symbolic form is known.
+    fn eager(f: Frac, cr: CR) -> Self {
         let cr = f.as_constant().map_or(cr, |c| c.cr());
-        Self { f: Arc::new(f), cr }
+        let rat = f.as_constant().is_some_and(|c| c.as_rational().is_some());
+        let cell = OnceLock::new();
+        let _ = cell.set(Arc::new(f));
+        Self { s: Arc::new(Sym { cell, thunk: Mutex::new(None) }), cr, depth: 0, rat }
+    }
+
+    /// A value whose symbolic form is computed by `thunk` when first needed.
+    fn lazy(cr: CR, depth: u32, rat: bool, thunk: impl FnOnce() -> Frac + Send + 'static) -> Self {
+        if depth > MAX_LAZY_DEPTH {
+            // Force now and restart the chain from a shallow approximation.
+            let f = gens::simplify(thunk());
+            let cr = gens::frac_cr(&f);
+            return Self::eager(f, cr);
+        }
+        let s = Sym { cell: OnceLock::new(), thunk: Mutex::new(Some(Box::new(thunk))) };
+        Self { s: Arc::new(s), cr, depth, rat }
+    }
+
+    /// The canonical symbolic form (computed on first use).
+    fn f(&self) -> &Frac {
+        if self.depth > crate::DEEP_RECURSION && !crate::on_big_stack() && self.s.cell.get().is_none() {
+            crate::with_big_stack(|| {
+                self.f();
+            });
+        }
+        self.s.cell.get_or_init(|| {
+            let thunk = self.s.thunk.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let thunk = thunk.expect("symbolic form is computed exactly once");
+            Arc::new(gens::simplify(thunk()))
+        })
     }
 
     fn from_alg(a: Alg) -> Self {
         let cr = a.cr();
-        Self { f: Arc::new(Frac::constant(a)), cr }
+        Self::eager(Frac::constant(a), cr)
     }
 
     fn from_gen(g: GenId) -> Self {
         let cr = gens::info(g).cr.clone();
-        Self { f: Arc::new(Frac::generator(g)), cr }
+        Self::eager(Frac::generator(g), cr)
+    }
+
+    /// A lazy unary operation; `field` says whether it maps rationals to
+    /// rationals (negation, integer powers).
+    fn unary(&self, cr: CR, field: bool, op: impl FnOnce(&Frac) -> Frac + Send + 'static) -> Self {
+        let a = self.clone();
+        Self::lazy(cr, self.depth + 1, field && self.rat, move || op(a.f()))
+    }
+
+    /// A lazy field operation (`+ - * /`).
+    fn binary(&self, o: &Self, cr: CR, op: impl FnOnce(&Frac, &Frac) -> Frac + Send + 'static) -> Self {
+        let (a, b) = (self.clone(), o.clone());
+        Self::lazy(cr, self.depth.max(o.depth) + 1, self.rat && o.rat, move || op(a.f(), b.f()))
     }
 
     // ----- constructors ---------------------------------------------------
@@ -147,23 +215,37 @@ impl Real {
     /// The canonical symbolic form, e.g. `"2·π + log(2)"`.
     #[must_use]
     pub fn symbolic(&self) -> String {
-        self.f.to_string()
+        self.f().to_string()
     }
     /// Whether every generator is certified algebraically independent
     /// (then all comparisons are decided).
     #[must_use]
     pub fn is_certified(&self) -> bool {
-        self.f.is_certified()
+        self.f().is_certified()
     }
     /// Exactly zero?
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_is_zero`].
     #[must_use]
     pub fn is_zero(&self) -> bool {
-        self.f.is_zero()
+        self.try_is_zero().expect("zero test undecidable")
+    }
+    /// Exactly zero?  A formally zero value is zero; otherwise the sign is
+    /// decided as in [`Real::try_signum`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] for an uncertified value that could not be
+    /// separated from zero.
+    pub fn try_is_zero(&self) -> Result<bool> {
+        Ok(self.try_signum()? == 0)
     }
     /// If the number is rational, returns it.
     #[must_use]
     pub fn to_rational(&self) -> Option<BigRational> {
-        self.f.as_constant()?.as_rational().cloned()
+        self.f().as_constant()?.as_rational().cloned()
     }
     /// Whether the number is rational.
     #[must_use]
@@ -175,12 +257,12 @@ impl Real {
     /// transcendental.
     #[must_use]
     pub fn is_algebraic(&self) -> bool {
-        self.f.as_constant().is_some()
+        self.f().as_constant().is_some()
     }
     /// For algebraic numbers: a square-free integer polynomial having it as a root.
     #[must_use]
     pub fn algebraic_polynomial(&self) -> Option<Vec<BigInt>> {
-        Some(self.f.as_constant()?.poly())
+        Some(self.f().as_constant()?.poly())
     }
     /// An approximation `a` with `|self - a| < 2^-bits`.
     #[must_use]
@@ -197,13 +279,18 @@ impl Real {
     /// [`Error::Undecidable`] if `self` is uncertified and could not be
     /// separated from zero within [`crate::uncertified_limit`].
     pub fn try_signum(&self) -> Result<i32> {
-        if self.f.is_zero() {
+        // Cheap and rigorous: most signs are settled by a modest approximation,
+        // without building the symbolic form at all.
+        if let Some(s) = self.cr.sign_limited(-QUICK_SIGN_BITS).filter(|s| *s != 0) {
+            return Ok(s);
+        }
+        if self.f().is_zero() {
             return Ok(0);
         }
-        if let Some(c) = self.f.as_constant() {
+        if let Some(c) = self.f().as_constant() {
             return Ok(c.signum());
         }
-        if self.f.is_certified() {
+        if self.f().is_certified() {
             return Ok(self.cr.sign_nonzero());
         }
         self.cr.sign_limited(neg_limit()).ok_or(Error::Undecidable)
@@ -328,16 +415,16 @@ impl Real {
     /// [`Error::DivisionByZero`] if `o` is zero; [`Error::Undecidable`] if `o`
     /// is uncertified and could not be separated from zero.
     pub fn checked_div(&self, o: &Self) -> Result<Self> {
-        if o.f.is_zero() {
+        if o.f().is_zero() {
             return Err(Error::DivisionByZero);
         }
-        if !o.f.is_certified() && o.f.as_constant().is_none() {
+        if !o.f().is_certified() && o.f().as_constant().is_none() {
             // make sure the divisor is really non-zero before inverting
             if o.try_signum()? == 0 {
                 return Err(Error::DivisionByZero);
             }
         }
-        Ok(Self::make(self.f.div(&o.f), self.cr.div(&o.cr)))
+        Ok(self.binary(o, self.cr.div(&o.cr), Frac::div))
     }
     /// The reciprocal `1 / self`.
     ///
@@ -357,7 +444,7 @@ impl Real {
             let n = e.checked_neg().ok_or(Error::Domain("exponent too large"))?;
             return self.recip()?.powi(n);
         }
-        Ok(Self::make(self.f.powi(e), self.cr.powi(e)))
+        Ok(self.unary(self.cr.powi(e), true, move |f| f.powi(e)))
     }
 
     /// The real `n`-th root (n >= 1). Even roots require `self >= 0`.
@@ -385,12 +472,14 @@ impl Real {
             }
             return Ok(-(-self).nth_root(n)?);
         }
-        if let Some(c) = self.f.as_constant() {
-            return Ok(Self::from_alg(c.nth_root(n).unwrap()));
-        }
         let cr = if n == 2 { self.cr.sqrt() } else { self.cr.ln().mul(&CR::from_rational(rat(1, i64::from(n)))).exp() };
-        let f = gens::root_frac(&self.f, n, Some(cr.clone()));
-        Ok(Self::make(f, cr))
+        let rcr = cr.clone();
+        Ok(self.unary(cr, false, move |f| {
+            f.as_constant().map_or_else(
+                || gens::root_frac(f, n, Some(rcr)),
+                |c| Frac::constant(c.nth_root(n).expect("positive algebraic numbers have real roots")),
+            )
+        }))
     }
     /// The non-negative square root.
     ///
@@ -436,7 +525,8 @@ impl Real {
     #[must_use]
     pub fn exp(&self) -> Self {
         let cr = self.cr.exp();
-        Self::make(gens::exp_frac(&self.f, &cr), cr)
+        let rcr = cr.clone();
+        self.unary(cr, false, move |f| gens::exp_frac(f, &rcr))
     }
     /// Natural logarithm (requires `self > 0`).
     ///
@@ -449,7 +539,8 @@ impl Real {
             return Err(Error::Domain("logarithm of a non-positive number"));
         }
         let cr = self.cr.ln();
-        Ok(Self::make(gens::ln_frac(&self.f, &cr), cr))
+        let rcr = cr.clone();
+        Ok(self.unary(cr, false, move |f| gens::ln_frac(f, &rcr)))
     }
     /// Logarithm in base `b`.
     ///
@@ -481,19 +572,21 @@ impl Real {
     #[must_use]
     pub fn cos(&self) -> Self {
         let cr = self.cr.cos();
-        match gens::trig_frac(&self.f) {
-            Some((c, _)) => Self::make(c, cr),
-            None => Self::from_gen(gens::opaque("cos", 0, &self.f, cr)),
-        }
+        let rcr = cr.clone();
+        self.unary(cr, false, move |f| match gens::trig_frac(f) {
+            Some((c, _)) => c,
+            None => Frac::generator(gens::opaque("cos", 0, f, rcr)),
+        })
     }
     /// Sine.
     #[must_use]
     pub fn sin(&self) -> Self {
         let cr = self.cr.sin();
-        match gens::trig_frac(&self.f) {
-            Some((_, s)) => Self::make(s, cr),
-            None => Self::from_gen(gens::opaque("sin", 0, &self.f, cr)),
-        }
+        let rcr = cr.clone();
+        self.unary(cr, false, move |f| match gens::trig_frac(f) {
+            Some((_, s)) => s,
+            None => Frac::generator(gens::opaque("sin", 0, f, rcr)),
+        })
     }
     /// Tangent.
     ///
@@ -506,24 +599,27 @@ impl Real {
     /// Arctangent, in `(-π/2, π/2)`.
     #[must_use]
     pub fn atan(&self) -> Self {
-        if self.f.is_zero() {
-            return Self::zero();
-        }
-        if let Some(c) = self.f.as_constant().filter(|c| c.as_rational().is_none()) {
-            // atan of an irrational algebraic number is a rational multiple of
-            // π only in special cases; find a candidate numerically and verify.
-            let approx = self.cr.atan().div(&CR::pi()).approx_rational(-60);
-            let eps = BigRational::new(BigInt::one(), BigInt::one() << 50usize);
-            let q = crate::algebraic::simplest_between(&(&approx - &eps), &(&approx + &eps));
-            if *q.denom() <= BigInt::from(120) {
-                let (sa, ca) = (Alg::cos_pi(&(rat(1, 2) - q.clone())), Alg::cos_pi(&q));
-                if sa.eq_exact(&c.mul(&ca)) {
-                    return Self::pi() * Self::from(q);
+        let cr = self.cr.atan();
+        let (x, rcr) = (self.clone(), cr.clone());
+        self.unary(cr, false, move |f| {
+            if f.is_zero() {
+                return Frac::int(0);
+            }
+            if let Some(c) = f.as_constant().filter(|c| c.as_rational().is_none()) {
+                // atan of an irrational algebraic number is a rational multiple of
+                // π only in special cases; find a candidate numerically and verify.
+                let approx = x.cr.atan().div(&CR::pi()).approx_rational(-60);
+                let eps = BigRational::new(BigInt::one(), BigInt::one() << 50usize);
+                let q = crate::algebraic::simplest_between(&(&approx - &eps), &(&approx + &eps));
+                if *q.denom() <= BigInt::from(120) {
+                    let (sa, ca) = (Alg::cos_pi(&(rat(1, 2) - q.clone())), Alg::cos_pi(&q));
+                    if sa.eq_exact(&c.mul(&ca)) {
+                        return (Self::pi() * Self::from(q)).f().clone();
+                    }
                 }
             }
-        }
-        let cr = self.cr.atan();
-        Self::make(gens::atan_frac(&self.f, &cr), cr)
+            gens::atan_frac(f, &rcr)
+        })
     }
     /// Arcsine, in `[-π/2, π/2]`.
     ///
@@ -618,65 +714,79 @@ impl Real {
 
     // ----- output -----------------------------------------------------------
 
-    /// Correctly rounded (to nearest, ties to even) `f64`.
-    ///
-    /// Exact for every certified value; for uncertified values the result is
-    /// correct unless the value lies within `2^-limit` of a rounding boundary.
-    #[must_use]
-    pub fn to_f64(&self) -> f64 {
-        if let Some(r) = self.to_rational() {
-            return float::rational_to_f64(&r);
-        }
-        let certified = self.is_certified() || self.is_algebraic();
-        let limit = neg_limit();
-        let m = self.cr.msd(-1100).unwrap_or(-1100);
-        let mut p = m - 60;
+    /// Round `self · scale` with `round`, which must be monotone and
+    /// piecewise constant (a rounding function).  The approximation is refined
+    /// from absolute precision `start` until both ends of the enclosure round
+    /// alike; only if that takes long is the exact symbolic form consulted
+    /// (rational values are then rounded exactly, and for uncertified values
+    /// the search stops at the precision limit).
+    fn round_with<T: PartialEq>(&self, scale: &BigRational, start: i64, round: impl Fn(&BigRational) -> T) -> Result<T> {
+        let y = if scale.is_one() { self.cr.clone() } else { self.cr.mul(&CR::from_rational(scale.clone())) };
+        let mut p = start;
+        let mut certified = None;
         loop {
-            let a = self.cr.appr(p);
-            let lo = float::dyadic_to_f64(&(&a - 1), p);
-            let hi = float::dyadic_to_f64(&(&a + 1), p);
-            // reason: exact comparison of correctly rounded results is intended.
-            #[allow(clippy::float_cmp)]
-            if lo == hi {
-                if lo == 0.0 {
-                    return if self.try_signum().is_ok_and(|s| s < 0) { -0.0 } else { 0.0 };
+            let a = y.appr(p);
+            let lo = round(&dy(&(&a - 1), p));
+            if lo == round(&dy(&(&a + 1), p)) {
+                return Ok(lo);
+            }
+            if p < start - 256 {
+                let certified = *certified.get_or_insert_with(|| self.is_certified() || self.is_algebraic());
+                if let Some(r) = self.to_rational() {
+                    return Ok(round(&(r * scale)));
                 }
-                return lo;
+                if !certified && p < neg_limit() {
+                    return Err(Error::Undecidable);
+                }
             }
-            if !certified && p < limit {
-                return float::dyadic_to_f64(&a, p);
-            }
-            p -= 32 + (m - p) / 2;
+            p -= 32 + (start - p) / 2;
         }
     }
-    /// Correctly rounded `f32` (via exact rational rounding).
+
+    /// Correctly rounded (to nearest, ties to even) `f64`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self` is uncertified and lies too close to a
+    /// rounding boundary to decide within [`crate::uncertified_limit`].  Never
+    /// for certified values.
+    pub fn try_to_f64(&self) -> Result<f64> {
+        let start = self.cr.msd(-1100).unwrap_or(-1100) - 60;
+        let v = self.round_with(&BigRational::one(), start, float::rational_to_f64)?;
+        Ok(if v == 0.0 { self.zero_sign(0.0) } else { v })
+    }
+    /// Correctly rounded (to nearest, ties to even) `f64`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_to_f64`].
+    #[must_use]
+    pub fn to_f64(&self) -> f64 {
+        self.try_to_f64().expect("f64 rounding undecidable")
+    }
+    /// Correctly rounded (to nearest, ties to even) `f32`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::try_to_f64`].
+    pub fn try_to_f32(&self) -> Result<f32> {
+        let start = self.cr.msd(-200).unwrap_or(-200) - 40;
+        let v = self.round_with(&BigRational::one(), start, rational_to_f32)?;
+        Ok(if v == 0.0 { self.zero_sign(0.0) } else { v })
+    }
+    /// Correctly rounded (to nearest, ties to even) `f32`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_to_f32`].
     #[must_use]
     pub fn to_f32(&self) -> f32 {
-        if let Some(r) = self.to_rational() {
-            return rational_to_f32(&r);
-        }
-        let limit = neg_limit();
-        let certified = self.is_certified() || self.is_algebraic();
-        let m = self.cr.msd(-200).unwrap_or(-200);
-        let mut p = m - 40;
-        loop {
-            let a = self.cr.appr(p);
-            let lo = rational_to_f32(&dy(&(&a - 1), p));
-            let hi = rational_to_f32(&dy(&(&a + 1), p));
-            // reason: exact comparison of correctly rounded results is intended.
-            #[allow(clippy::float_cmp)]
-            if lo == hi {
-                if lo == 0.0 {
-                    // the interval may straddle 0 (lo = -0.0, hi = +0.0)
-                    return if self.try_signum().is_ok_and(|s| s < 0) { -0.0 } else { 0.0 };
-                }
-                return lo;
-            }
-            if !certified && p < limit {
-                return rational_to_f32(&dy(&a, p));
-            }
-            p -= 32;
-        }
+        self.try_to_f32().expect("f32 rounding undecidable")
+    }
+    /// `±zero` with the sign of `self` (`+0` for zero, or if the sign of a
+    /// tiny uncertified value is undecidable).
+    fn zero_sign<F: Neg<Output = F>>(&self, zero: F) -> F {
+        if self.try_signum().is_ok_and(|s| s < 0) { -zero } else { zero }
     }
 
     /// The value rounded (ties to even) to `digits` digits after the decimal
@@ -705,25 +815,7 @@ impl Real {
 
     /// `round_half_even(self * scale)`
     fn round_scaled(&self, scale: &BigInt) -> Result<BigInt> {
-        if let Some(r) = self.to_rational() {
-            return Ok(float::round_half_even(&(r * BigRational::from_integer(scale.clone()))));
-        }
-        let certified = self.is_certified() || self.is_algebraic();
-        let y = self.cr.mul(&CR::from_int(scale.clone()));
-        let limit = neg_limit();
-        let mut p = -8;
-        loop {
-            let a = y.appr(p);
-            let lo = float::round_half_even(&dy(&(&a - 1), p));
-            let hi = float::round_half_even(&dy(&(&a + 1), p));
-            if lo == hi {
-                return Ok(lo);
-            }
-            if !certified && p < limit {
-                return Err(Error::Undecidable);
-            }
-            p *= 2;
-        }
+        self.round_with(&BigRational::from_integer(scale.clone()), -8, float::round_half_even)
     }
 
     /// Scientific notation with `sig` significant digits, correctly rounded,
@@ -886,7 +978,7 @@ impl FromStr for Real {
 impl Neg for &Real {
     type Output = Real;
     fn neg(self) -> Real {
-        Real::make(self.f.neg(), self.cr.neg())
+        self.unary(self.cr.neg(), true, Frac::neg)
     }
 }
 impl Neg for Real {
@@ -897,13 +989,13 @@ impl Neg for Real {
 }
 
 fn add(a: &Real, b: &Real) -> Real {
-    Real::make(a.f.add(&b.f), a.cr.add(&b.cr))
+    a.binary(b, a.cr.add(&b.cr), Frac::add)
 }
 fn sub(a: &Real, b: &Real) -> Real {
-    Real::make(a.f.sub(&b.f), a.cr.sub(&b.cr))
+    a.binary(b, a.cr.sub(&b.cr), Frac::sub)
 }
 fn mul(a: &Real, b: &Real) -> Real {
-    Real::make(a.f.mul(&b.f), a.cr.mul(&b.cr))
+    a.binary(b, a.cr.mul(&b.cr), Frac::mul)
 }
 fn div(a: &Real, b: &Real) -> Real {
     a.checked_div(b).unwrap_or_else(|e| panic!("{e}"))
@@ -979,10 +1071,16 @@ impl fmt::Display for Real {
     /// everything else correctly rounded to 20 decimals; `{:.N}` prints
     /// exactly N correctly-rounded decimals.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let digits = f.precision().unwrap_or_else(|| self.to_rational().map_or(20, |r| terminating_digits(&r)));
-        match self.try_to_decimal(digits) {
-            Ok(s) => f.write_str(&s),
-            Err(_) => write!(f, "~{:.*}", digits, self.to_f64()),
+        // Values built from rationals by field operations print exactly when
+        // their expansion terminates (cheap to decide); others use 20 digits.
+        let exact = if self.rat { self.to_rational() } else { None };
+        let digits = f.precision().unwrap_or_else(|| exact.map_or(20, |r| terminating_digits(&r)));
+        if let Ok(s) = self.try_to_decimal(digits) {
+            f.write_str(&s)
+        } else {
+            let bits = u32::try_from(digits).unwrap_or(u32::MAX / 4).saturating_mul(4).saturating_add(8);
+            let scaled = self.approx(bits) * BigRational::from_integer(Pow::pow(BigInt::from(10), digits));
+            write!(f, "~{}", float::format_scaled(&float::round_half_even(&scaled), digits))
         }
     }
 }

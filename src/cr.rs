@@ -26,6 +26,8 @@ pub struct CR(Arc<Node>);
 
 struct Node {
     kind: Kind,
+    /// Height of the expression tree below this node.
+    depth: u32,
     cache: Mutex<Option<(i64, BigInt)>>,
     /// Lazily computed argument reduction data for transcendental functions.
     reduced: OnceLock<Reduced>,
@@ -118,7 +120,20 @@ fn guard(p: i64) -> i64 {
 
 impl CR {
     fn new(kind: Kind) -> Self {
-        Self(Arc::new(Node { kind, cache: Mutex::new(None), reduced: OnceLock::new() }))
+        let depth = match &kind {
+            Kind::Int(_) | Kind::Rational(_) | Kind::Pi | Kind::Ln2 | Kind::Root(_) => 0,
+            Kind::Shift(a, _)
+            | Kind::Neg(a)
+            | Kind::Inv(a)
+            | Kind::Sqrt(a)
+            | Kind::Exp(a)
+            | Kind::Ln(a)
+            | Kind::Sin(a)
+            | Kind::Cos(a)
+            | Kind::Atan(a) => a.0.depth + 1,
+            Kind::Add(a, b) | Kind::Mul(a, b) => a.0.depth.max(b.0.depth) + 1,
+        };
+        Self(Arc::new(Node { kind, depth, cache: Mutex::new(None), reduced: OnceLock::new() }))
     }
 
     /// The exact integer `n`.
@@ -283,6 +298,13 @@ impl CR {
     /// non-positive number, exponential of a huge argument).
     #[must_use]
     pub fn appr(&self, p: i64) -> BigInt {
+        if self.0.depth > crate::DEEP_RECURSION {
+            return crate::with_big_stack(|| self.appr_inner(p));
+        }
+        self.appr_inner(p)
+    }
+
+    fn appr_inner(&self, p: i64) -> BigInt {
         {
             let c = self.0.cache.lock().unwrap();
             if let Some((cp, ca)) = c.as_ref() {
