@@ -2,6 +2,12 @@
 name = "mathprecision"
 version = "0.1.0"
 edition = "2024"
+description = "Exact real arithmetic: canonical symbolic forms with certified arbitrary-precision evaluation"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/franleplant/Mathprecision"
+readme = "README.md"
+keywords = ["exact", "real", "arithmetic", "algebraic", "arbitrary-precision"]
+categories = ["mathematics", "science"]
 
 [dependencies]
 num-bigint = "0.4"

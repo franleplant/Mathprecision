@@ -1,38 +1,52 @@
-// Randomized exactness checks: algebraic laws must hold *exactly* (as
-// decided by the library), and numerical values must agree with f64
-// evaluation of the same expression tree.
+//! Randomized exactness checks: algebraic laws must hold *exactly* (as
+//! decided by the library), and numerical values must agree with f64
+//! evaluation of the same expression tree.
+//!
+//! Also used as a module by `examples/fz.rs`.
 
 use mathprecision::Real;
 
-struct Rng(u64);
+/// Deterministic 64-bit LCG; the state is the seed.
+pub struct Rng(pub u64);
 impl Rng {
-    const fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    /// Next 31-bit output.
+    pub const fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         self.0 >> 33
     }
-    const fn below(&mut self, n: u64) -> u64 {
+    /// Uniform-ish value in `0..n`.
+    pub const fn below(&mut self, n: u64) -> u64 {
         self.next() % n
+    }
+    /// `below(n)` as an `i32` (`n` is always tiny here).
+    fn small(&mut self, n: u64) -> i32 {
+        i32::try_from(self.below(n)).expect("value below a tiny bound fits in i32")
     }
 }
 
 /// Random value together with an f64 shadow.
-fn make(rng: &mut Rng, depth: u32) -> (Real, f64) {
+///
+/// # Panics
+///
+/// Panics only if the library wrongly rejects `ln`, `sqrt` or division on
+/// operands the generator has checked to be valid (that is a bug it reports).
+pub fn make(rng: &mut Rng, depth: u32) -> (Real, f64) {
     if depth == 0 || rng.below(4) == 0 {
         return match rng.below(6) {
             0 => (Real::pi(), std::f64::consts::PI),
             1 => (Real::e(), std::f64::consts::E),
             2 => {
-                let n = rng.below(7) as i64 + 2;
-                (Real::from(n).ln().unwrap(), (n as f64).ln())
+                let n = rng.small(7) + 2;
+                (Real::from(n).ln().unwrap(), f64::from(n).ln())
             }
             3 => {
-                let n = rng.below(6) as i64 + 2;
-                (Real::from(n).sqrt().unwrap(), (n as f64).sqrt())
+                let n = rng.small(6) + 2;
+                (Real::from(n).sqrt().unwrap(), f64::from(n).sqrt())
             }
             _ => {
-                let n = rng.below(9) as i64 - 4;
-                let d = rng.below(3) as i64 + 1;
-                (Real::rational(n, d), n as f64 / d as f64)
+                let n = rng.small(9) - 4;
+                let d = rng.small(3) + 1;
+                (Real::rational(n, d), f64::from(n) / f64::from(d))
             }
         };
     }
@@ -49,13 +63,13 @@ fn make(rng: &mut Rng, depth: u32) -> (Real, f64) {
 
 fn make_op(op: u64, a: &Real, fa: f64, b: &Real, fb: f64) -> (Real, f64) {
     match op {
-        0 => (a + b, fa + fb),
         1 => (a - b, fa - fb),
         2 => (a * b, fa * fb),
         3 if !b.is_zero() && fb.abs() > 1e-3 => (a / b, fa / fb),
         4 if fa.abs() < 4.0 => (a.exp(), fa.exp()),
         5 if fa > 1e-3 => (a.ln().unwrap(), fa.ln()),
         6 if fa > 1e-3 => (a.sqrt().unwrap(), fa.sqrt()),
+        // op 0, and ops whose precondition fails: addition
         _ => (a + b, fa + fb),
     }
 }
@@ -96,14 +110,14 @@ fn random_laws_hold_exactly() {
 fn trig_leaf(rng: &mut Rng) -> (Real, f64) {
     match rng.below(6) {
         0 => {
-            let n = rng.below(7) as i64 - 3;
-            let d = rng.below(4) as i64 + 1;
-            (Real::rational(n, d), n as f64 / d as f64)
+            let n = rng.small(7) - 3;
+            let d = rng.small(4) + 1;
+            (Real::rational(n, d), f64::from(n) / f64::from(d))
         }
         1 => {
-            let n = rng.below(5) as i64 - 2;
-            let d = rng.below(6) as i64 + 1;
-            (Real::pi() * Real::rational(n, d), std::f64::consts::PI * n as f64 / d as f64)
+            let n = rng.small(5) - 2;
+            let d = rng.small(6) + 1;
+            (Real::pi() * Real::rational(n, d), std::f64::consts::PI * f64::from(n) / f64::from(d))
         }
         2 => (Real::from(2).sqrt().unwrap(), 2f64.sqrt()),
         3 => (Real::from(2).ln().unwrap(), 2f64.ln()),

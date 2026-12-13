@@ -8,7 +8,7 @@ use crate::gens::{self, GenId};
 use crate::poly;
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Signed, ToPrimitive, Zero};
+use num_traits::{One, Pow, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
 use std::fmt;
 use std::ops::{Add, Div, Mul, Neg, Sub};
@@ -55,7 +55,13 @@ pub struct Real {
     cr: CR,
 }
 
+/// Result type of the fallible operations of [`Real`].
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// `-uncertified_limit()` as a precision exponent, saturating at `-i64::MAX`.
+fn neg_limit() -> i64 {
+    -i64::try_from(crate::uncertified_limit()).unwrap_or(i64::MAX)
+}
 
 fn rat(n: i64, d: i64) -> BigRational {
     BigRational::new(BigInt::from(n), BigInt::from(d))
@@ -64,10 +70,7 @@ fn rat(n: i64, d: i64) -> BigRational {
 impl Real {
     fn make(f: Frac, cr: CR) -> Self {
         let f = gens::simplify(f);
-        let cr = match f.as_constant() {
-            Some(c) => c.cr(),
-            None => cr,
-        };
+        let cr = f.as_constant().map_or(cr, |c| c.cr());
         Self { f: Arc::new(f), cr }
     }
 
@@ -83,15 +86,22 @@ impl Real {
 
     // ----- constructors ---------------------------------------------------
 
+    /// The number 0.
     #[must_use]
     pub fn zero() -> Self {
         Self::from(0)
     }
+    /// The number 1.
     #[must_use]
     pub fn one() -> Self {
         Self::from(1)
     }
     /// The rational number `n / d`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `d` is zero.
+    #[must_use]
     pub fn rational(n: impl Into<BigInt>, d: impl Into<BigInt>) -> Self {
         let d = d.into();
         assert!(!d.is_zero(), "zero denominator");
@@ -115,18 +125,14 @@ impl Real {
         }
         let bits = v.to_bits();
         let neg = bits >> 63 == 1;
-        let ex = ((bits >> 52) & 0x7ff) as i64;
+        let ex = ((bits >> 52) & 0x7ff).cast_signed(); // 11-bit field: exact
         let frac = bits & ((1u64 << 52) - 1);
         let (m, e) = if ex == 0 { (frac, -1074) } else { (frac | (1u64 << 52), ex - 1075) };
         let m = if neg { -BigInt::from(m) } else { BigInt::from(m) };
-        let r = if e >= 0 {
-            BigRational::from_integer(m << (e as usize))
-        } else {
-            BigRational::new(m, BigInt::one() << ((-e) as usize))
-        };
-        Some(Self::from(r))
+        Some(Self::from(dy(&m, e)))
     }
     /// All real roots of the integer polynomial `c[0] + c[1] x + ...`, sorted.
+    #[must_use]
     pub fn roots_of_poly(coeffs: &[BigInt]) -> Vec<Self> {
         Alg::roots_of(&poly::trim(coeffs.to_vec())).into_iter().map(Self::from_alg).collect()
     }
@@ -159,6 +165,7 @@ impl Real {
     pub fn to_rational(&self) -> Option<BigRational> {
         self.f.as_constant()?.as_rational().cloned()
     }
+    /// Whether the number is rational.
     #[must_use]
     pub fn is_rational(&self) -> bool {
         self.to_rational().is_some()
@@ -183,8 +190,12 @@ impl Real {
 
     // ----- comparison -----------------------------------------------------
 
-    /// Exact sign. Errors only for uncertified values that could not be
-    /// separated from zero.
+    /// Exact sign (-1, 0 or 1).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self` is uncertified and could not be
+    /// separated from zero within [`crate::uncertified_limit`].
     pub fn try_signum(&self) -> Result<i32> {
         if self.f.is_zero() {
             return Ok(0);
@@ -195,25 +206,51 @@ impl Real {
         if self.f.is_certified() {
             return Ok(self.cr.sign_nonzero());
         }
-        self.cr.sign_limited(-(crate::uncertified_limit() as i64)).ok_or(Error::Undecidable)
+        self.cr.sign_limited(neg_limit()).ok_or(Error::Undecidable)
     }
-    /// Exact sign (-1, 0 or 1). Panics if undecidable (uncertified values only).
+    /// Exact sign (-1, 0 or 1).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sign is undecidable (uncertified values only); see
+    /// [`Real::try_signum`].
     #[must_use]
     pub fn signum(&self) -> i32 {
         self.try_signum().expect("sign undecidable")
     }
     /// Exact comparison.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self - o` is uncertified and could not be
+    /// separated from zero.
     pub fn try_cmp(&self, o: &Self) -> Result<Ordering> {
         Ok((self - o).try_signum()?.cmp(&0))
     }
-    /// Exact comparison; panics if undecidable (uncertified values only).
+    /// Exact comparison.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the comparison is undecidable (uncertified values only); see
+    /// [`Real::try_cmp`].
     #[must_use]
     pub fn cmp_exact(&self, o: &Self) -> Ordering {
         self.try_cmp(o).expect("comparison undecidable")
     }
+    /// Exact equality test.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self - o` is uncertified and could not be
+    /// separated from zero.
     pub fn try_eq(&self, o: &Self) -> Result<bool> {
         Ok(self.try_cmp(o)? == Ordering::Equal)
     }
+    /// Absolute value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sign is undecidable (uncertified values only).
     #[must_use]
     pub fn abs(&self) -> Self {
         self.try_abs().expect("sign undecidable")
@@ -222,16 +259,31 @@ impl Real {
     fn try_abs(&self) -> Result<Self> {
         Ok(if self.try_signum()? < 0 { -self } else { self.clone() })
     }
+    /// The larger of `self` and `o`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the comparison is undecidable (uncertified values only).
     #[must_use]
     pub fn max(&self, o: &Self) -> Self {
         if self.cmp_exact(o) == Ordering::Less { o.clone() } else { self.clone() }
     }
+    /// The smaller of `self` and `o`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the comparison is undecidable (uncertified values only).
     #[must_use]
     pub fn min(&self, o: &Self) -> Self {
         if self.cmp_exact(o) == Ordering::Greater { o.clone() } else { self.clone() }
     }
 
     /// Exact floor.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self` is uncertified and too close to an
+    /// integer to decide within the precision limit.
     pub fn try_floor(&self) -> Result<BigInt> {
         let a = self.cr.appr(-4);
         let mut k = num_integer::Integer::div_floor(&a, &BigInt::from(16));
@@ -248,10 +300,20 @@ impl Real {
             return Ok(k);
         }
     }
+    /// Exact floor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_floor`].
     #[must_use]
     pub fn floor(&self) -> BigInt {
         self.try_floor().expect("undecidable")
     }
+    /// Exact ceiling.
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_floor`].
     #[must_use]
     pub fn ceil(&self) -> BigInt {
         -(-self).floor()
@@ -259,6 +321,12 @@ impl Real {
 
     // ----- arithmetic -----------------------------------------------------
 
+    /// Exact division `self / o`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::DivisionByZero`] if `o` is zero; [`Error::Undecidable`] if `o`
+    /// is uncertified and could not be separated from zero.
     pub fn checked_div(&self, o: &Self) -> Result<Self> {
         if o.f.is_zero() {
             return Err(Error::DivisionByZero);
@@ -271,10 +339,19 @@ impl Real {
         }
         Ok(Self::make(self.f.div(&o.f), self.cr.div(&o.cr)))
     }
+    /// The reciprocal `1 / self`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::checked_div`] with divisor `self`.
     pub fn recip(&self) -> Result<Self> {
         Self::one().checked_div(self)
     }
     /// Integer power (negative exponents require a non-zero base).
+    ///
+    /// # Errors
+    ///
+    /// For `e < 0`: as [`Real::recip`], or [`Error::Domain`] if `e == i64::MIN`.
     pub fn powi(&self, e: i64) -> Result<Self> {
         if e < 0 {
             let n = e.checked_neg().ok_or(Error::Domain("exponent too large"))?;
@@ -284,6 +361,15 @@ impl Real {
     }
 
     /// The real `n`-th root (n >= 1). Even roots require `self >= 0`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Domain`] for an even root of a negative number;
+    /// [`Error::Undecidable`] if the sign of `self` is undecidable.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n == 0`.
     pub fn nth_root(&self, n: u32) -> Result<Self> {
         assert!(n >= 1);
         if n == 1 {
@@ -306,20 +392,39 @@ impl Real {
         let f = gens::root_frac(&self.f, n, Some(cr.clone()));
         Ok(Self::make(f, cr))
     }
+    /// The non-negative square root.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::nth_root`] with `n = 2`.
     pub fn sqrt(&self) -> Result<Self> {
         self.nth_root(2)
     }
+    /// The real cube root.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sign of `self` is undecidable (uncertified values only).
     #[must_use]
     pub fn cbrt(&self) -> Self {
         self.nth_root(3).expect("cube root is total")
     }
     /// `self^q` for a rational exponent `q = a/b`: `(self^(1/b))^a`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Domain`] if `b` does not fit in `u32` or `a` in `i64`, and
+    /// otherwise as [`Real::nth_root`] and [`Real::powi`].
     pub fn pow_rational(&self, q: &BigRational) -> Result<Self> {
         let b = q.denom().to_u32().ok_or(Error::Domain("exponent denominator too large"))?;
         let a = q.numer().to_i64().ok_or(Error::Domain("exponent numerator too large"))?;
         self.nth_root(b)?.powi(a)
     }
     /// `self^y`.  Rational `y` uses [`Real::pow_rational`]; otherwise requires `self > 0`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::pow_rational`] for rational `y`, otherwise as [`Real::ln`].
     pub fn pow(&self, y: &Self) -> Result<Self> {
         if let Some(q) = y.to_rational() {
             return self.pow_rational(&q);
@@ -327,12 +432,18 @@ impl Real {
         Ok((y * &self.ln()?).exp())
     }
 
+    /// The exponential function `e^self`.
     #[must_use]
     pub fn exp(&self) -> Self {
         let cr = self.cr.exp();
         Self::make(gens::exp_frac(&self.f, &cr), cr)
     }
     /// Natural logarithm (requires `self > 0`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Domain`] if `self <= 0`; [`Error::Undecidable`] if the sign of
+    /// `self` is undecidable.
     pub fn ln(&self) -> Result<Self> {
         if self.try_signum()? <= 0 {
             return Err(Error::Domain("logarithm of a non-positive number"));
@@ -341,16 +452,32 @@ impl Real {
         Ok(Self::make(gens::ln_frac(&self.f, &cr), cr))
     }
     /// Logarithm in base `b`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::ln`] for `self` and `b`; [`Error::DivisionByZero`] if `b == 1`,
+    /// or [`Error::Undecidable`] if `ln(b)` cannot be separated from zero.
     pub fn log(&self, b: &Self) -> Result<Self> {
         self.ln()?.checked_div(&b.ln()?)
     }
+    /// Logarithm in base 2.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::ln`].
     pub fn log2(&self) -> Result<Self> {
         self.log(&Self::from(2))
     }
+    /// Logarithm in base 10.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::ln`].
     pub fn log10(&self) -> Result<Self> {
         self.log(&Self::from(10))
     }
 
+    /// Cosine.
     #[must_use]
     pub fn cos(&self) -> Self {
         let cr = self.cr.cos();
@@ -359,6 +486,7 @@ impl Real {
             None => Self::from_gen(gens::opaque("cos", 0, &self.f, cr)),
         }
     }
+    /// Sine.
     #[must_use]
     pub fn sin(&self) -> Self {
         let cr = self.cr.sin();
@@ -367,9 +495,15 @@ impl Real {
             None => Self::from_gen(gens::opaque("sin", 0, &self.f, cr)),
         }
     }
+    /// Tangent.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::checked_div`] with divisor `cos(self)`.
     pub fn tan(&self) -> Result<Self> {
         self.sin().checked_div(&self.cos())
     }
+    /// Arctangent, in `(-π/2, π/2)`.
     #[must_use]
     pub fn atan(&self) -> Self {
         if self.f.is_zero() {
@@ -391,6 +525,12 @@ impl Real {
         let cr = self.cr.atan();
         Self::make(gens::atan_frac(&self.f, &cr), cr)
     }
+    /// Arcsine, in `[-π/2, π/2]`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Domain`] if `|self| > 1`; [`Error::Undecidable`] if a needed
+    /// comparison is undecidable (uncertified values only).
     pub fn asin(&self) -> Result<Self> {
         let one = Self::one();
         match self.try_abs()?.try_cmp(&one)? {
@@ -399,34 +539,76 @@ impl Real {
             Ordering::Less => Ok((self.checked_div(&(one - self * self).sqrt()?)?).atan()),
         }
     }
+    /// Arccosine, in `[0, π]`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::asin`].
     pub fn acos(&self) -> Result<Self> {
         Ok(Self::pi() * Self::from(rat(1, 2)) - self.asin()?)
     }
+    /// Hyperbolic sine.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` is uncertified and the sign of `e^self` cannot be
+    /// decided within the precision limit (only for huge `|self|`).
     #[must_use]
     pub fn sinh(&self) -> Self {
         let e = self.exp();
         (e.clone() - e.recip().unwrap()) * Self::from(rat(1, 2))
     }
+    /// Hyperbolic cosine.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` is uncertified and the sign of `e^self` cannot be
+    /// decided within the precision limit (only for huge `|self|`).
     #[must_use]
     pub fn cosh(&self) -> Self {
         let e = self.exp();
         (e.clone() + e.recip().unwrap()) * Self::from(rat(1, 2))
     }
+    /// Hyperbolic tangent.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the sign of the divisor `e^(2·self) + 1` is undecidable;
+    /// since that divisor exceeds 1 this does not happen in practice.
     #[must_use]
     pub fn tanh(&self) -> Self {
         let e2 = (self * Self::from(2)).exp();
         (e2.clone() - Self::one()).checked_div(&(e2 + Self::one())).unwrap()
     }
+    /// Inverse hyperbolic sine.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self` is uncertified and the sign of `self + sqrt(self² + 1)`
+    /// cannot be decided within the precision limit (only for huge negative
+    /// `self`).
     #[must_use]
     pub fn asinh(&self) -> Self {
         (self + (self * self + Self::one()).sqrt().unwrap()).ln().unwrap()
     }
+    /// Inverse hyperbolic cosine (requires `self >= 1`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Domain`] if `self < 1`; [`Error::Undecidable`] if a needed
+    /// comparison is undecidable (uncertified values only).
     pub fn acosh(&self) -> Result<Self> {
         if self.try_cmp(&Self::one())? == Ordering::Less {
             return Err(Error::Domain("acosh argument < 1"));
         }
         (self + (self * self - Self::one()).sqrt()?).ln()
     }
+    /// Inverse hyperbolic tangent (requires `|self| < 1`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Domain`] if `|self| >= 1`; [`Error::Undecidable`] if a needed
+    /// comparison is undecidable (uncertified values only).
     pub fn atanh(&self) -> Result<Self> {
         if self.try_abs()?.try_cmp(&Self::one())? != Ordering::Less {
             return Err(Error::Domain("atanh argument outside (-1, 1)"));
@@ -446,13 +628,15 @@ impl Real {
             return float::rational_to_f64(&r);
         }
         let certified = self.is_certified() || self.is_algebraic();
-        let limit = -(crate::uncertified_limit() as i64);
+        let limit = neg_limit();
         let m = self.cr.msd(-1100).unwrap_or(-1100);
         let mut p = m - 60;
         loop {
             let a = self.cr.appr(p);
             let lo = float::dyadic_to_f64(&(&a - 1), p);
             let hi = float::dyadic_to_f64(&(&a + 1), p);
+            // reason: exact comparison of correctly rounded results is intended.
+            #[allow(clippy::float_cmp)]
             if lo == hi {
                 if lo == 0.0 {
                     return if self.try_signum().is_ok_and(|s| s < 0) { -0.0 } else { 0.0 };
@@ -471,7 +655,7 @@ impl Real {
         if let Some(r) = self.to_rational() {
             return rational_to_f32(&r);
         }
-        let limit = -(crate::uncertified_limit() as i64);
+        let limit = neg_limit();
         let certified = self.is_certified() || self.is_algebraic();
         let m = self.cr.msd(-200).unwrap_or(-200);
         let mut p = m - 40;
@@ -479,6 +663,8 @@ impl Real {
             let a = self.cr.appr(p);
             let lo = rational_to_f32(&dy(&(&a - 1), p));
             let hi = rational_to_f32(&dy(&(&a + 1), p));
+            // reason: exact comparison of correctly rounded results is intended.
+            #[allow(clippy::float_cmp)]
             if lo == hi {
                 if lo == 0.0 {
                     // the interval may straddle 0 (lo = -0.0, hi = +0.0)
@@ -495,24 +681,36 @@ impl Real {
 
     /// The value rounded (ties to even) to `digits` digits after the decimal
     /// point.  Exact: the result is the correctly rounded decimal.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self` is uncertified and too close to a
+    /// rounding boundary to decide within the precision limit.
     pub fn try_to_decimal(&self, digits: usize) -> Result<String> {
-        let scale = BigInt::from(10).pow(digits as u32);
+        let scale = Pow::pow(BigInt::from(10), digits);
         let n = self.round_scaled(&scale)?;
         Ok(float::format_scaled(&n, digits))
     }
+    /// The value rounded (ties to even) to `digits` digits after the decimal
+    /// point.
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see
+    /// [`Real::try_to_decimal`].
     #[must_use]
     pub fn to_decimal(&self, digits: usize) -> String {
         self.try_to_decimal(digits).expect("undecidable")
     }
 
-    /// `round_half_even(self` * scale)
+    /// `round_half_even(self * scale)`
     fn round_scaled(&self, scale: &BigInt) -> Result<BigInt> {
         if let Some(r) = self.to_rational() {
             return Ok(float::round_half_even(&(r * BigRational::from_integer(scale.clone()))));
         }
         let certified = self.is_certified() || self.is_algebraic();
         let y = self.cr.mul(&CR::from_int(scale.clone()));
-        let limit = -(crate::uncertified_limit() as i64);
+        let limit = neg_limit();
         let mut p = -8;
         loop {
             let a = y.appr(p);
@@ -530,6 +728,16 @@ impl Real {
 
     /// Scientific notation with `sig` significant digits, correctly rounded,
     /// e.g. `3.14159e0`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if `self` is uncertified and a needed comparison
+    /// or rounding is undecidable within the precision limit;
+    /// [`Error::Domain`] if `sig` exceeds `i64::MAX`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sig == 0`.
     pub fn try_to_scientific(&self, sig: usize) -> Result<String> {
         assert!(sig >= 1);
         let s = self.try_signum()?;
@@ -539,6 +747,9 @@ impl Real {
         let x = self.abs();
         // find k with 10^k <= x < 10^(k+1)
         let m = x.cr.msd_unbounded();
+        // reason: only an initial estimate of log10(x), corrected by the loop
+        // below; |m| * log10(2) fits in i64, so precision loss is harmless.
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
         let mut k = ((m as f64 - 1.0) * std::f64::consts::LOG10_2).floor() as i64;
         let ten = Self::from(10);
         loop {
@@ -554,27 +765,34 @@ impl Real {
             break;
         }
         // digits = round(x * 10^(sig-1-k))
-        let e = sig as i64 - 1 - k;
+        let e = i64::try_from(sig).map_err(|_| Error::Domain("too many significant digits"))? - 1 - k;
         let scaled = &x * &ten.powi(e).unwrap();
         let mut n = scaled.round_scaled(&BigInt::one())?;
-        if n == BigInt::from(10).pow(sig as u32) {
+        if n == Pow::pow(BigInt::from(10), sig) {
             n /= 10;
             k += 1;
         }
         let body = float::format_scaled(&n, sig - 1);
         Ok(format!("{}{}e{}", if s < 0 { "-" } else { "" }, body, k))
     }
+    /// Scientific notation with `sig` significant digits, correctly rounded.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sig == 0` or if undecidable (uncertified values only); see
+    /// [`Real::try_to_scientific`].
     #[must_use]
     pub fn to_scientific(&self, sig: usize) -> String {
         self.try_to_scientific(sig).expect("undecidable")
     }
 }
 
+/// The exact rational `a * 2^p`.
 fn dy(a: &BigInt, p: i64) -> BigRational {
     if p >= 0 {
-        BigRational::from_integer(a << (p as usize))
+        BigRational::from_integer(a << p.unsigned_abs())
     } else {
-        BigRational::new(a.clone(), BigInt::one() << ((-p) as usize))
+        BigRational::new(a.clone(), BigInt::one() << p.unsigned_abs())
     }
 }
 
@@ -585,9 +803,8 @@ fn rational_to_f32(r: &BigRational) -> f32 {
     if a.is_zero() {
         return 0.0;
     }
-    let mut e = a.numer().bits() as i64 - a.denom().bits() as i64;
-    let two = BigRational::from_integer(BigInt::from(2));
-    let pow = |k: i64| if k >= 0 { two.pow(k as i32) } else { BigRational::one() / two.pow((-k) as i32) };
+    let mut e = float::bits_diff(a.numer(), a.denom());
+    let pow = |k: i64| dy(&BigInt::one(), k);
     if a < pow(e) {
         e -= 1;
     }
@@ -596,8 +813,12 @@ fn rational_to_f32(r: &BigRational) -> f32 {
     }
     let qe = (e - 23).max(-149);
     let q = float::round_half_even(&(&a / pow(qe)));
-    let v = q.to_f64().unwrap() * 2f64.powi(qe as i32); // exact: q < 2^25, power of two
-    let v = v as f32; // exact (value representable in f32 or overflow)
+    let qe = i32::try_from(qe).expect("qe in [-149, 105]");
+    let v = q.to_f64().unwrap() * 2f64.powi(qe); // exact: q < 2^25, power of two
+    // reason: the value is representable in f32 (or overflows to infinity),
+    // so this narrowing is exact.
+    #[allow(clippy::cast_possible_truncation)]
+    let v = v as f32;
     if neg { -v } else { v }
 }
 
@@ -639,10 +860,8 @@ impl FromStr for Real {
             Some(i) => (&s[..i], s[i + 1..].parse::<i64>().map_err(|_| Error::Parse)?),
             None => (s, 0),
         };
-        let (neg, mant) = match mant.strip_prefix('-') {
-            Some(m) => (true, m),
-            None => (false, mant.strip_prefix('+').unwrap_or(mant)),
-        };
+        let (neg, mant) =
+            mant.strip_prefix('-').map_or_else(|| (false, mant.strip_prefix('+').unwrap_or(mant)), |m| (true, m));
         let (ip, fp) = mant.split_once('.').unwrap_or((mant, ""));
         if ip.is_empty() && fp.is_empty() {
             return Err(Error::Parse);
@@ -760,33 +979,28 @@ impl fmt::Display for Real {
     /// everything else correctly rounded to 20 decimals; `{:.N}` prints
     /// exactly N correctly-rounded decimals.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let digits = match f.precision() {
-            Some(d) => d,
-            None => {
-                if let Some(r) = self.to_rational() {
-                    // terminating decimal?
-                    let mut d = r.denom().clone();
-                    let mut k2 = 0usize;
-                    let mut k5 = 0usize;
-                    while (&d % 2u32).is_zero() {
-                        d /= 2u32;
-                        k2 += 1;
-                    }
-                    while (&d % 5u32).is_zero() {
-                        d /= 5u32;
-                        k5 += 1;
-                    }
-                    if d.is_one() { k2.max(k5) } else { 20 }
-                } else {
-                    20
-                }
-            }
-        };
+        let digits = f.precision().unwrap_or_else(|| self.to_rational().map_or(20, |r| terminating_digits(&r)));
         match self.try_to_decimal(digits) {
             Ok(s) => f.write_str(&s),
             Err(_) => write!(f, "~{:.*}", digits, self.to_f64()),
         }
     }
+}
+
+/// Number of decimals of `r` if its decimal expansion terminates, else 20.
+fn terminating_digits(r: &BigRational) -> usize {
+    let mut d = r.denom().clone();
+    let mut k2 = 0usize;
+    let mut k5 = 0usize;
+    while (&d % 2u32).is_zero() {
+        d /= 2u32;
+        k2 += 1;
+    }
+    while (&d % 5u32).is_zero() {
+        d /= 5u32;
+        k5 += 1;
+    }
+    if d.is_one() { k2.max(k5) } else { 20 }
 }
 
 impl fmt::Debug for Real {

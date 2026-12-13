@@ -21,6 +21,7 @@ static UNCERTIFIED_LIMIT: AtomicU64 = AtomicU64::new(2048);
 /// Precision (in bits) up to which values involving *uncertified* generators
 /// (e.g. `sin(1)`) are refined before a comparison is reported as
 /// [`Error::Undecidable`].  Certified values are never limited.
+#[must_use]
 pub fn uncertified_limit() -> u64 {
     UNCERTIFIED_LIMIT.load(Ordering::Relaxed)
 }

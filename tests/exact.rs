@@ -1,3 +1,5 @@
+//! Integration tests: exactness of arithmetic, comparisons and printing.
+
 use mathprecision::{Error, Real};
 use std::cmp::Ordering;
 
@@ -7,12 +9,17 @@ fn r(n: i64) -> Real {
 fn q(n: i64, d: i64) -> Real {
     Real::rational(n, d)
 }
+/// Asserts that two doubles are identical (bitwise, so also exact).
+#[track_caller]
+fn assert_same(a: f64, b: f64) {
+    assert!(a.to_bits() == b.to_bits(), "{a:e} != {b:e}");
+}
 
 #[test]
 fn rational_arithmetic_is_exact() {
     let x = q(1, 10) + q(2, 10);
     assert_eq!(x, q(3, 10));
-    assert_eq!(x.to_f64(), 0.3); // correctly rounded, unlike 0.1 + 0.2 in f64
+    assert_same(x.to_f64(), 0.3); // correctly rounded, unlike 0.1 + 0.2 in f64
     assert_eq!(format!("{x}"), "0.3");
     assert_eq!(format!("{}", q(1, 3)), "0.33333333333333333333");
     assert_eq!(format!("{:.5}", q(2, 3)), "0.66667");
@@ -108,20 +115,20 @@ fn comparisons_that_are_hard_for_floats() {
 
 #[test]
 fn correct_rounding_to_f64() {
-    assert_eq!(Real::pi().to_f64(), std::f64::consts::PI);
-    assert_eq!(Real::e().to_f64(), std::f64::consts::E);
-    assert_eq!(r(2).sqrt().unwrap().to_f64(), std::f64::consts::SQRT_2);
-    assert_eq!(r(2).ln().unwrap().to_f64(), std::f64::consts::LN_2);
-    assert_eq!(r(10).ln().unwrap().to_f64(), std::f64::consts::LN_10);
-    assert_eq!(q(1, 3).to_f64(), 1.0 / 3.0);
-    assert_eq!((-Real::pi()).to_f32(), -std::f32::consts::PI);
+    assert_same(Real::pi().to_f64(), std::f64::consts::PI);
+    assert_same(Real::e().to_f64(), std::f64::consts::E);
+    assert_same(r(2).sqrt().unwrap().to_f64(), std::f64::consts::SQRT_2);
+    assert_same(r(2).ln().unwrap().to_f64(), std::f64::consts::LN_2);
+    assert_same(r(10).ln().unwrap().to_f64(), std::f64::consts::LN_10);
+    assert_same(q(1, 3).to_f64(), 1.0 / 3.0);
+    assert_eq!(f32::to_bits((-Real::pi()).to_f32()), f32::to_bits(-std::f32::consts::PI));
     // exact round trip of arbitrary doubles
-    for v in [0.1f64, 1e-310, 123456789.123, -2.5e300] {
-        assert_eq!(Real::from_f64(v).unwrap().to_f64(), v);
+    for v in [0.1f64, 1e-310, 123_456_789.123, -2.5e300] {
+        assert_same(Real::from_f64(v).unwrap().to_f64(), v);
     }
     // huge and tiny transcendental values
-    assert_eq!(r(100).exp().to_f64(), 2.6881171418161356e43);
-    assert_eq!(r(-100).exp().to_f64(), 3.720075976020836e-44);
+    assert_same(r(100).exp().to_f64(), 2.688_117_141_816_135_6e43);
+    assert_same(r(-100).exp().to_f64(), 3.720_075_976_020_836e-44);
 }
 
 #[test]
@@ -130,7 +137,7 @@ fn printing() {
     assert_eq!(Real::e().to_decimal(30), "2.718281828459045235360287471353");
     assert_eq!(Real::pi().to_scientific(6), "3.14159e0");
     assert_eq!(r(-12345).to_scientific(3), "-1.23e4");
-    assert_eq!((Real::pi() * r(1000000)).to_scientific(4), "3.142e6");
+    assert_eq!((Real::pi() * r(1_000_000)).to_scientific(4), "3.142e6");
     assert_eq!(format!("{:.3}", -Real::pi()), "-3.142");
 }
 
@@ -157,7 +164,7 @@ fn uncertified_values_still_work_numerically() {
     // log of a non-monomial is outside the certified machinery
     let s = (Real::pi() + r(1)).ln().unwrap();
     assert!(!s.is_certified());
-    assert_eq!(s.to_f64(), std::f64::consts::PI.ln_1p());
+    assert_same(s.to_f64(), std::f64::consts::PI.ln_1p());
     assert!(s > q(14, 10));
     // formal rules still apply to uncertified generators
     assert!((&s - &s).is_zero());

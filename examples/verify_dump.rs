@@ -1,4 +1,4 @@
-// Prints values at 120 decimals for cross-checking against mpmath.
+//! Prints values at 120 decimals for cross-checking against mpmath.
 use mathprecision::Real;
 fn main() {
     let r = |n: i64| Real::from(n);

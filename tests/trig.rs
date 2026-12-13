@@ -1,3 +1,5 @@
+//! Integration tests: exact trigonometric values and identities.
+
 use mathprecision::Real;
 
 fn r(n: i64) -> Real {
@@ -76,7 +78,22 @@ fn inverse_trig() {
 fn hard_numerics() {
     // sin(10^22) — a classic argument-reduction test (exact value of the double 1e22)
     let x = Real::from_f64(1e22).unwrap();
-    assert_eq!(x.sin().to_f64(), -0.8522008497671888);
+    assert_eq!(f64::to_bits(x.sin().to_f64()), f64::to_bits(-0.852_200_849_767_188_8));
     // sin(355) is tiny-ish: 355 ≈ 113 π
     assert_eq!(r(355).sin().to_scientific(10), "-3.014435336e-5");
+}
+
+/// Regression: keys built from an angle generator that is later subdivided must
+/// not be certified (the old and new `tan` generators are algebraically related).
+#[test]
+fn stale_angle_generators_are_not_certified() {
+    let t2h = |x: &Real| r(2) / (r(1) + x.cos()) - r(1); // tan²(x/2)
+    let a = t2h(&r(1)).recip().unwrap().exp(); // exp(cot²(1/2))
+    let t = t2h(&q(1, 2)); // forces subdividing the angle 1
+    let b = ((t.recip().unwrap() + &t) / r(4) - q(1, 2)).exp(); // equal to a
+    let d = &a - &b;
+    // The difference is truly zero: it must never be reported as nonzero.
+    assert!(d.try_signum().is_err() || d.try_signum() == Ok(0));
+    assert!(d.checked_div(&d).is_err());
+    assert!(a.try_eq(&b) != Ok(false));
 }

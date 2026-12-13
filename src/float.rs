@@ -23,6 +23,7 @@ pub fn div_round_half_even(n: &BigInt, d: &BigInt) -> BigInt {
     }
 }
 
+/// Round `r` to the nearest integer, ties to even.
 #[must_use]
 pub fn round_half_even(r: &BigRational) -> BigInt {
     div_round_half_even(r.numer(), r.denom())
@@ -53,10 +54,19 @@ fn compose(neg: bool, q: &BigInt, e: i64) -> f64 {
         if biased >= 2047 {
             return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
         }
-        ((biased as u64) << 52) | (mant - (1u64 << 52))
+        // `mant >= 2^52` here implies `ex >= -1074`, so `biased >= 1`.
+        let biased = u64::try_from(biased).expect("biased exponent is positive");
+        (biased << 52) | (mant - (1u64 << 52))
     };
     let v = f64::from_bits(bits);
     if neg { -v } else { v }
+}
+
+/// `bits(n) - bits(d)`: the binary exponent of `n / d` up to one.
+pub(crate) fn bits_diff(n: &BigInt, d: &BigInt) -> i64 {
+    // Bit lengths of in-memory integers are far below 2^63.
+    let bits = |x: &BigInt| i64::try_from(x.bits()).expect("bit length fits in i64");
+    bits(n) - bits(d)
 }
 
 /// Correctly rounded (nearest, ties to even) value of `n / d`.
@@ -69,10 +79,10 @@ pub fn rational_to_f64(r: &BigRational) -> f64 {
         return 0.0;
     }
     // exponent estimate: 2^E <= n/d < 2^(E+1)
-    let mut big_e = n.bits() as i64 - d.bits() as i64;
+    let mut big_e = bits_diff(&n, &d);
     let ge = |e: i64| -> bool {
         // n/d >= 2^e ?
-        if e >= 0 { n >= (&d << (e as usize)) } else { (&n << ((-e) as usize)) >= d }
+        if e >= 0 { n >= (&d << e.unsigned_abs()) } else { (&n << e.unsigned_abs()) >= d }
     };
     if !ge(big_e) {
         big_e -= 1;
@@ -83,9 +93,9 @@ pub fn rational_to_f64(r: &BigRational) -> f64 {
     let qe = (big_e - 52).max(-1074);
     // q = round(n/d * 2^-qe)
     let q = if qe >= 0 {
-        div_round_half_even(&n, &(&d << (qe as usize)))
+        div_round_half_even(&n, &(&d << qe.unsigned_abs()))
     } else {
-        div_round_half_even(&(&n << ((-qe) as usize)), &d)
+        div_round_half_even(&(&n << qe.unsigned_abs()), &d)
     };
     if q.bits() > 54 {
         return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
@@ -97,9 +107,9 @@ pub fn rational_to_f64(r: &BigRational) -> f64 {
 #[must_use]
 pub fn dyadic_to_f64(m: &BigInt, e: i64) -> f64 {
     if e >= 0 {
-        rational_to_f64(&BigRational::from_integer(m << (e as usize)))
+        rational_to_f64(&BigRational::from_integer(m << e.unsigned_abs()))
     } else {
-        rational_to_f64(&BigRational::new(m.clone(), BigInt::one() << ((-e) as usize)))
+        rational_to_f64(&BigRational::new(m.clone(), BigInt::one() << e.unsigned_abs()))
     }
 }
 
@@ -127,19 +137,19 @@ mod tests {
     use super::*;
     #[test]
     fn conversions() {
-        for &v in &[1.0f64, 0.1, 1e300, 5e-324, 2.2250738585072014e-308, 123456.789, -7.25, 1.7976931348623157e308] {
+        for &v in &[1.0f64, 0.1, 1e300, 5e-324, 2.225_073_858_507_201_4e-308, 123_456.789, -7.25, 1.797_693_134_862_315_7e308] {
             let (m, e) = decompose(v);
-            assert_eq!(dyadic_to_f64(&m, e), v);
+            assert_eq!(f64::to_bits(dyadic_to_f64(&m, e)), f64::to_bits(v));
         }
-        assert_eq!(rational_to_f64(&BigRational::new(1.into(), 3.into())), 1.0 / 3.0);
-        assert_eq!(rational_to_f64(&BigRational::new(1.into(), 10.into())), 0.1);
+        assert_eq!(f64::to_bits(rational_to_f64(&BigRational::new(1.into(), 3.into()))), f64::to_bits(1.0 / 3.0));
+        assert_eq!(f64::to_bits(rational_to_f64(&BigRational::new(1.into(), 10.into()))), f64::to_bits(0.1));
         assert_eq!(format_scaled(&BigInt::from(-5), 3), "-0.005");
     }
 
     fn decompose(v: f64) -> (BigInt, i64) {
         let bits = v.to_bits();
         let neg = bits >> 63 == 1;
-        let ex = ((bits >> 52) & 0x7ff) as i64;
+        let ex = ((bits >> 52) & 0x7ff).cast_signed(); // 11-bit field: exact
         let frac = bits & ((1 << 52) - 1);
         let (m, e) = if ex == 0 { (frac, -1074) } else { (frac | (1 << 52), ex - 1075) };
         let m = BigInt::from(m);

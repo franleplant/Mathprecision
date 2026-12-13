@@ -1,3 +1,5 @@
+//! Timing of exact algebraic-number arithmetic (degree growth of powers).
+
 use mathprecision::Real;
 use std::time::Instant;
 fn main() {

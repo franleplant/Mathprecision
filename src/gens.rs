@@ -159,6 +159,20 @@ pub fn info(g: GenId) -> Arc<GenInfo> {
 }
 
 impl Registry {
+    /// Whether a new generator keyed by `theta` may be certified.
+    ///
+    /// All generators of `theta` must be certified, and none may be a
+    /// `tan(θ/2n)` angle generator: those are rewritten in terms of a newer
+    /// generator when the angle is subdivided, while keys already registered
+    /// keep the old one, so a key mentioning it could become Q-linearly
+    /// dependent on later keys (breaking "formally nonzero ⇒ nonzero").
+    fn key_certifiable(&self, theta: &Poly) -> bool {
+        theta.gens().iter().all(|g| {
+            let info = &self.gens[*g as usize];
+            info.certified && !matches!(info.kind, GenKind::Tan { .. })
+        })
+    }
+
     fn push(&mut self, kind: GenKind, cr: CR, certified: bool, positive: bool) -> GenId {
         let id = GenId::try_from(self.gens.len()).expect("too many generators");
         self.gens.push(Arc::new(GenInfo { id, kind, cr, certified, positive }));
@@ -351,7 +365,7 @@ fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
             *id
         } else {
             let theta = Poly::term(key.0.clone(), sqrt_alg(&key.1));
-            let certified = theta.gens().iter().all(|g| r.gens[*g as usize].certified);
+            let certified = r.key_certifiable(&theta);
             let cr = r.poly_cr(&theta).exp();
             let id = r.push(GenKind::Exp(theta), cr, certified, true);
             r.exps.insert(key, id);
@@ -821,7 +835,7 @@ fn trig_reduce(x: &Frac) -> Option<Vec<Factor>> {
             *a
         } else {
             let theta = Poly::term(key.0.clone(), sqrt_alg(&key.1));
-            let certified = theta.gens().iter().all(|g| r.gens[*g as usize].certified);
+            let certified = r.key_certifiable(&theta);
             let idx = r.angles.len();
             let cr = r.tan_cr(&theta, 1);
             let g_id = r.push(GenKind::Tan { angle: idx, n: 1 }, cr, certified, false);
