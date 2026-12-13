@@ -1,4 +1,5 @@
-//! Exact conversions of rationals to IEEE-754 doubles and decimal strings.
+//! Exact conversions of rationals to IEEE-754 binary floats (`f64`, `f32`)
+//! and decimal strings.
 
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -37,6 +38,12 @@ pub(crate) fn bits_diff(n: &BigInt, d: &BigInt) -> i64 {
 }
 
 /// An IEEE-754 binary interchange format.
+///
+/// Only formats with `frac_bits <= 61` and `frac_bits + 2 <= width <= 64`
+/// (at least one exponent bit besides the sign) are supported by
+/// [`round_pack`] and [`rational_to_bits`]; `bias` must be the IEEE bias for
+/// that exponent width.  `BINARY64` and `BINARY32` are the formats this crate
+/// uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
     /// Stored fraction bits (52 for binary64, 23 for binary32).
@@ -58,7 +65,8 @@ impl Format {
     pub const fn min_quantum(self) -> i64 {
         1 - self.bias - self.frac_bits as i64
     }
-    /// Values at or above `2^max_top()` overflow to infinity.
+    /// Values at or above `2^max_top()` overflow to infinity (so do values
+    /// within half an ulp below it, by rounding).
     #[must_use]
     pub const fn max_top(self) -> i64 {
         self.bias + 1
@@ -73,6 +81,10 @@ impl Format {
     pub const fn sign_bit(self) -> u64 {
         1u64 << (self.width - 1)
     }
+    /// Whether this format is in the range documented on [`Format`].
+    const fn is_supported(self) -> bool {
+        self.frac_bits <= 61 && self.frac_bits + 2 <= self.width && self.width <= 64
+    }
 }
 
 /// The correctly rounded (nearest, ties to even) bit pattern, in format
@@ -84,23 +96,28 @@ impl Format {
 /// model checker against the hardware's own rounding (see `proofs` below and
 /// `verification/README.md`).
 ///
-/// Precondition when `sticky`: at least one bit of `m` is discarded, i.e.
-/// the result's quantum exceeds `2^e`.  Callers pass two guard bits.
+/// Precondition when `sticky`: `m != 0` and at least one bit of `m` is
+/// discarded, i.e. the result's quantum exceeds `2^e`.  Callers pass two
+/// guard bits.  `fmt` must be a supported [`Format`].  Any `e` is accepted;
+/// exponent arithmetic saturates.
 #[must_use]
 pub const fn round_pack(neg: bool, m: u64, e: i64, sticky: bool, fmt: Format) -> u64 {
+    debug_assert!(fmt.is_supported(), "unsupported Format");
+    debug_assert!(!sticky || m != 0, "round_pack: sticky requires m != 0");
     let sign = if neg { fmt.sign_bit() } else { 0 };
     if m == 0 {
         return sign;
     }
     let frac = fmt.frac_bits as i64;
     let lead = 63 - m.leading_zeros() as i64;
-    let top = lead + e; // value in [2^top, 2^(top+1))
+    let top = e.saturating_add(lead); // value in [2^top, 2^(top+1))
     if top >= fmt.max_top() {
         return sign | fmt.infinity();
     }
     let min_q = fmt.min_quantum();
-    let q = if top - frac > min_q { top - frac } else { min_q }; // quantum exponent
-    let shift = q - e; // number of low bits of m to discard
+    let q = if top.saturating_sub(frac) > min_q { top - frac } else { min_q }; // quantum exponent
+    let shift = q.saturating_sub(e); // number of low bits of m to discard
+    debug_assert!(!sticky || shift > 0, "round_pack: sticky requires a discarded bit");
     // reason (casts below): -63 <= shift <= 0 in the first branch, because
     // q >= top - frac = e + lead - frac with lead <= 63; 1 <= shift <= 63 in
     // the last branch.  Proved in range by the Kani harnesses.
@@ -142,9 +159,12 @@ pub const fn round_pack(neg: bool, m: u64, e: i64, sticky: bool, fmt: Format) ->
 ///
 /// # Panics
 ///
-/// Never: the scaled quotient has at most `frac_bits + 3` bits.
+/// Never for a supported [`Format`] (such as `BINARY64`, `BINARY32`): the
+/// scaled quotient has at most `frac_bits + 3 <= 64` bits.  Unsupported
+/// formats may panic.
 #[must_use]
 pub fn rational_to_bits(r: &BigRational, fmt: Format) -> u64 {
+    debug_assert!(fmt.is_supported(), "unsupported Format");
     let neg = r.is_negative();
     let n = r.numer().abs();
     let d = r.denom();
@@ -193,6 +213,19 @@ pub fn rational_to_f32(r: &BigRational) -> f32 {
 /// Correctly rounded value of `m * 2^e`.
 #[must_use]
 pub fn dyadic_to_f64(m: &BigInt, e: i64) -> f64 {
+    if !m.is_zero() {
+        // |m·2^e| ∈ [2^(top-1), 2^top): settle overflow and underflow without
+        // materializing a huge shift
+        let fmt = Format::BINARY64;
+        let top = i64::try_from(m.bits()).unwrap_or(i64::MAX).saturating_add(e);
+        if top > fmt.max_top() {
+            return f64::from_bits(round_pack(m.is_negative(), 1, fmt.max_top(), false, fmt));
+        }
+        if top < fmt.min_quantum() {
+            // below half the smallest subnormal
+            return f64::from_bits(round_pack(m.is_negative(), 0, 0, false, fmt));
+        }
+    }
     if e >= 0 {
         rational_to_f64(&BigRational::from_integer(m << e.unsigned_abs()))
     } else {
@@ -247,7 +280,9 @@ mod tests {
 }
 
 /// Kani proofs: `round_pack` agrees bit-for-bit with IEEE-754 rounding as
-/// performed by the hardware / compiler builtins, for every input.
+/// performed by the hardware / compiler builtins, for every input with `e`
+/// in the harness range (binary64: `[-1200, 1100]`, binary32: `[-300, 200]`)
+/// that meets the sticky precondition.
 ///
 /// Run with `cargo kani` (see `verification/README.md`).
 #[cfg(kani)]
