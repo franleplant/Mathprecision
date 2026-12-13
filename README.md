@@ -57,7 +57,9 @@ panic in that case. Use the `try_*` methods if you work with such values.
 
 A `Real` is an element of the field
 
-    Q̄_R(g_1, …, g_N)
+```text
+Q̄_R(g_1, …, g_N)
+```
 
 that is, rational functions in *generators* `g_i` whose coefficients are real
 algebraic numbers, together with a cached constructive-real approximation.

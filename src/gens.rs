@@ -572,20 +572,27 @@ fn one_plus_iv_pow(v: GenId, m: u64) -> (Poly, Poly) {
     (re, im)
 }
 
-/// Replace generator `g` (integer exponents) by `expr` in `p`.
-fn substitute(p: &Poly, g: GenId, expr: &Frac) -> Frac {
-    let mut acc = Frac::int(0);
-    for (m, c) in &p.terms {
-        let e = m.exponent_of(g);
-        let rest = Monomial(m.0.iter().filter(|(h, _)| *h != g).cloned().collect());
-        let mut t = Frac::from_poly(Poly::term(rest, c.clone()));
-        if !e.is_zero() {
-            let k = e.to_integer().to_i64().expect("integer exponent");
-            t = t.mul(&expr.powi(k));
-        }
-        acc = acc.add(&t);
+/// Replace generator `g` (integer exponents) by `num/den` in `p`, over the
+/// common denominator `den^(kmax - kmin)` (one fraction, not a sum of them).
+fn substitute(p: &Poly, g: GenId, num: &Poly, den: &Poly) -> Frac {
+    let exps: Vec<i64> = p.terms.keys().map(|m| m.exponent_of(g).to_integer().to_i64().expect("integer exponent")).collect();
+    let (kmin, kmax) = (*exps.iter().min().unwrap_or(&0), *exps.iter().max().unwrap_or(&0));
+    let span = (kmax - kmin) as usize;
+    let mut np = vec![Poly::term(Monomial::one(), Alg::from_int(1))];
+    let mut dp = vec![Poly::term(Monomial::one(), Alg::from_int(1))];
+    for i in 0..span {
+        np.push(np[i].mul(num));
+        dp.push(dp[i].mul(den));
     }
-    acc
+    let mut acc = Poly::zero();
+    for ((m, c), k) in p.terms.iter().zip(&exps) {
+        let rest = Monomial(m.0.iter().filter(|(h, _)| *h != g).cloned().collect());
+        let j = (k - kmin) as usize;
+        acc = acc.add(&Poly::term(rest, c.clone()).mul(&np[j]).mul(&dp[span - j]));
+    }
+    // p = (num/den)^kmin · acc / den^span
+    let base = Frac::from_poly(num.clone()).div(&Frac::from_poly(den.clone())).powi(kmin);
+    base.mul(&Frac::from_poly(acc).div(&Frac::from_poly(dp[span].clone())))
 }
 
 /// Apply the reduction rules: `root_n(S)^e -> root_n(S)^(e mod n) · S^floor(e/n)`,
@@ -596,7 +603,7 @@ pub fn simplify(f: Frac) -> Frac {
         return f;
     }
     // outdated tan generators
-    let subs: Vec<(GenId, Frac)> = {
+    let subs: Vec<(GenId, Poly, Poly)> = {
         let r = lock();
         gens.iter()
             .filter_map(|g| match &r.gens[*g as usize].kind {
@@ -604,7 +611,7 @@ pub fn simplify(f: Frac) -> Frac {
                     let a = &r.angles[*angle];
                     let m = (a.n / n) as u64;
                     let (re, im) = one_plus_iv_pow(a.g_id, m);
-                    Some((*g, Frac::from_poly(im).div(&Frac::from_poly(re))))
+                    Some((*g, im, re))
                 }
                 _ => None,
             })
@@ -613,9 +620,9 @@ pub fn simplify(f: Frac) -> Frac {
     if !subs.is_empty() {
         let mut num = Frac::from_poly(f.num.clone());
         let mut den = Frac::from_poly(f.den.clone());
-        for (g, e) in &subs {
-            num = num.as_poly().map(|p| substitute(p, *g, e)).unwrap_or_else(|| substitute(&num.num, *g, e).div(&substitute(&num.den, *g, e)));
-            den = den.as_poly().map(|p| substitute(p, *g, e)).unwrap_or_else(|| substitute(&den.num, *g, e).div(&substitute(&den.den, *g, e)));
+        for (g, sn, sd) in &subs {
+            num = substitute(&num.num, *g, sn, sd).div(&substitute(&num.den, *g, sn, sd));
+            den = substitute(&den.num, *g, sn, sd).div(&substitute(&den.den, *g, sn, sd));
         }
         return simplify(num.div(&den));
     }
