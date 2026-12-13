@@ -95,5 +95,5 @@ fn stale_angle_generators_are_not_certified() {
     // The difference is truly zero: it must never be reported as nonzero.
     assert!(d.try_signum().is_err() || d.try_signum() == Ok(0));
     assert!(d.checked_div(&d).is_err());
-    assert!(a.try_eq(&b) != Ok(false));
+    assert_ne!(a.try_eq(&b), Ok(false));
 }
