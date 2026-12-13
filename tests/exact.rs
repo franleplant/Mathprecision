@@ -198,3 +198,39 @@ fn formatting_flags_and_total_order() {
     let set: std::collections::BTreeSet<Real> = v.into_iter().collect();
     assert!(set.contains(&Real::pi()));
 }
+
+#[test]
+fn extended_api() {
+    let pi = Real::pi();
+    // atan2 in all quadrants
+    assert_eq!(r(1).atan2(&r(1)).unwrap(), &pi / r(4));
+    assert_eq!(r(1).atan2(&r(-1)).unwrap(), r(3) * &pi / r(4));
+    assert_eq!(r(-1).atan2(&r(-1)).unwrap(), r(-3) * &pi / r(4));
+    assert_eq!(r(-1).atan2(&r(0)).unwrap(), -&pi / r(2));
+    assert_eq!(r(0).atan2(&r(-5)).unwrap(), pi.clone());
+    assert_eq!(r(0).atan2(&r(0)).unwrap(), r(0));
+    assert_eq!(r(3).hypot(&r(4)).unwrap(), r(5));
+    assert_eq!(r(10).exp2(), r(1024));
+    assert_eq!(q(1, 2).exp2(), r(2).sqrt().unwrap());
+    assert_eq!(r(180).to_radians(), pi.clone());
+    assert_eq!(Real::tau() / r(2), pi.clone());
+    // rounding family
+    assert_eq!(q(5, 2).round(), 3.into());
+    assert_eq!(q(-5, 2).round(), (-3).into());
+    assert_eq!(q(5, 2).try_round_half_even().unwrap(), 2.into());
+    assert_eq!(q(-7, 2).trunc(), (-3).into());
+    assert_eq!(q(-7, 2).fract(), q(-1, 2));
+    assert_eq!(pi.trunc(), 3.into());
+    // assignment operators, sums over references, Default, TryFrom
+    let mut x = Real::default();
+    x += r(3);
+    x *= &pi;
+    x -= 1;
+    x /= r(2);
+    assert_eq!(x, (r(3) * &pi - r(1)) / r(2));
+    let v = [r(1), r(2), r(3)];
+    assert_eq!(v.iter().sum::<Real>(), r(6));
+    assert_eq!(v.iter().product::<Real>(), r(6));
+    assert_eq!(Real::try_from(0.5f64).unwrap(), q(1, 2));
+    assert!(Real::try_from(f64::NAN).is_err());
+}

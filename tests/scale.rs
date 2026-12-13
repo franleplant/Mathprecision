@@ -19,7 +19,7 @@ fn sums_of_radicals_are_evaluated_lazily() {
 fn long_chains_do_not_overflow_the_stack() {
     let mut q = Real::zero();
     for k in 0..20_000 {
-        q = q + Real::pi() * r(k % 5);
+        q += Real::pi() * r(k % 5);
     }
     assert_eq!(q, Real::pi() * r(40_000));
 }

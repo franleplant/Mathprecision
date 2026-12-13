@@ -15,7 +15,7 @@ fn main() {
     time("cbrt 2+3+5+7 to_f64", || (r(2).cbrt() + r(3).cbrt() + r(5).cbrt() + r(7).cbrt()).to_f64());
     time("20000-term pi loop to_f64", || {
         let mut q = Real::zero();
-        for k in 0..20_000 { q = q + Real::pi() * r(k % 5); }
+        for k in 0..20_000 { q += Real::pi() * r(k % 5); }
         q.to_f64()
     });
     time("sum sin(k) k<=100 to_f64", || (1..=100).map(|k| r(k).sin()).sum::<Real>().to_f64());

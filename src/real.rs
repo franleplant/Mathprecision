@@ -196,6 +196,11 @@ impl Real {
     pub fn pi() -> Self {
         Self::from_gen(gens::pi())
     }
+    /// τ = 2π.
+    #[must_use]
+    pub fn tau() -> Self {
+        Self::pi() * Self::from(2)
+    }
     /// Euler's number e.
     #[must_use]
     pub fn e() -> Self {
@@ -430,6 +435,59 @@ impl Real {
         -(-self).floor()
     }
 
+    /// Integer part (rounding toward zero).
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::try_floor`].
+    pub fn try_trunc(&self) -> Result<BigInt> {
+        if self.try_signum()? >= 0 { self.try_floor() } else { Ok(-(-self).try_floor()?) }
+    }
+    /// Nearest integer, ties away from zero (like `f64::round`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::try_floor`].
+    pub fn try_round(&self) -> Result<BigInt> {
+        let half = Self::from(rat(1, 2));
+        if self.try_signum()? >= 0 { (self + half).try_floor() } else { Ok(-(-self + half).try_floor()?) }
+    }
+    /// Nearest integer, ties to even.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::try_floor`].
+    pub fn try_round_half_even(&self) -> Result<BigInt> {
+        self.round_scaled(&BigInt::one())
+    }
+    /// Integer part (rounding toward zero).
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_trunc`].
+    #[must_use]
+    pub fn trunc(&self) -> BigInt {
+        self.try_trunc().expect("undecidable")
+    }
+    /// Nearest integer, ties away from zero.
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only); see [`Real::try_round`].
+    #[must_use]
+    pub fn round(&self) -> BigInt {
+        self.try_round().expect("undecidable")
+    }
+    /// Fractional part `self - trunc(self)` (same sign as `self`).
+    ///
+    /// # Panics
+    ///
+    /// Panics if undecidable (uncertified values only).
+    #[must_use]
+    pub fn fract(&self) -> Self {
+        self - Self::from(self.trunc())
+    }
+
     // ----- arithmetic -----------------------------------------------------
 
     /// Exact division `self / o`.
@@ -659,6 +717,67 @@ impl Real {
             gens::atan_frac(f, &rcr)
         })
     }
+    /// Four-quadrant arctangent of `self / x` (`self` is `y`), in `(-π, π]`;
+    /// `atan2(0, 0) = 0`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if a needed sign is undecidable (uncertified
+    /// values only).
+    pub fn atan2(&self, x: &Self) -> Result<Self> {
+        let (sy, sx) = (self.try_signum()?, x.try_signum()?);
+        Ok(match (sx, sy) {
+            (0, 0) => Self::zero(),
+            (0, s) => Self::pi() * Self::from(rat(i64::from(s), 2)),
+            (1, _) => self.checked_div(x)?.atan(),
+            (_, s) => self.checked_div(x)?.atan() + if s >= 0 { Self::pi() } else { -Self::pi() },
+        })
+    }
+    /// `sqrt(self² + o²)`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Undecidable`] if the sign of the sum is undecidable
+    /// (uncertified values only).
+    pub fn hypot(&self, o: &Self) -> Result<Self> {
+        (self * self + o * o).sqrt()
+    }
+    /// `(sin self, cos self)`.
+    #[must_use]
+    pub fn sin_cos(&self) -> (Self, Self) {
+        (self.sin(), self.cos())
+    }
+    /// `2^self`.
+    #[must_use]
+    pub fn exp2(&self) -> Self {
+        let two = BigRational::from_integer(BigInt::from(2));
+        let ln2 = Self::eager(gens::ln_rational(&two), CR::ln2());
+        (self * ln2).exp()
+    }
+    /// `e^self - 1` (exact, so no cancellation concerns).
+    #[must_use]
+    pub fn exp_m1(&self) -> Self {
+        self.exp() - Self::one()
+    }
+    /// `ln(1 + self)`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Real::ln`] for `1 + self`.
+    pub fn ln_1p(&self) -> Result<Self> {
+        (self + Self::one()).ln()
+    }
+    /// Degrees to radians.
+    #[must_use]
+    pub fn to_radians(&self) -> Self {
+        self * Self::pi() / Self::from(180)
+    }
+    /// Radians to degrees.
+    #[must_use]
+    pub fn to_degrees(&self) -> Self {
+        self * Self::from(180) / Self::pi()
+    }
+
     /// Arcsine, in `[-π/2, π/2]`.
     ///
     /// # Errors
@@ -1087,14 +1206,64 @@ binop!(Sub, sub, sub);
 binop!(Mul, mul, mul);
 binop!(Div, div, div);
 
+macro_rules! assignop {
+    ($tr:ident, $m:ident, $f:ident) => {
+        impl std::ops::$tr<&Real> for Real {
+            fn $m(&mut self, o: &Real) { *self = $f(self, o); }
+        }
+        impl std::ops::$tr<Real> for Real {
+            fn $m(&mut self, o: Real) { *self = $f(self, &o); }
+        }
+        impl std::ops::$tr<i64> for Real {
+            fn $m(&mut self, o: i64) { *self = $f(self, &Real::from(o)); }
+        }
+    };
+}
+assignop!(AddAssign, add_assign, add);
+assignop!(SubAssign, sub_assign, sub);
+assignop!(MulAssign, mul_assign, mul);
+assignop!(DivAssign, div_assign, div);
+
 impl std::iter::Sum for Real {
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::zero(), |a, b| a + b)
+    }
+}
+impl<'a> std::iter::Sum<&'a Self> for Real {
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
         iter.fold(Self::zero(), |a, b| a + b)
     }
 }
 impl std::iter::Product for Real {
     fn product<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::one(), |a, b| a * b)
+    }
+}
+impl<'a> std::iter::Product<&'a Self> for Real {
+    fn product<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.fold(Self::one(), |a, b| a * b)
+    }
+}
+
+/// Zero.
+impl Default for Real {
+    fn default() -> Self {
+        Self::zero()
+    }
+}
+
+/// The exact value of a finite `f64`.
+impl TryFrom<f64> for Real {
+    type Error = Error;
+    fn try_from(v: f64) -> Result<Self> {
+        Self::from_f64(v).ok_or(Error::Domain("not a finite number"))
+    }
+}
+/// The exact value of a finite `f32`.
+impl TryFrom<f32> for Real {
+    type Error = Error;
+    fn try_from(v: f32) -> Result<Self> {
+        Self::from_f64(f64::from(v)).ok_or(Error::Domain("not a finite number"))
     }
 }
 
