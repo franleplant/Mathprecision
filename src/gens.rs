@@ -21,14 +21,22 @@
 //! generators are algebraically independent over `Q̄` **iff** the witnesses are
 //! `Q`-linearly independent.
 //!
-//! The registry maintains that invariant by exact linear algebra over `Q`:
-//! the witnesses are kept in reduced row-echelon form, in coordinates indexed
-//! by (monomial, `1` or `√d`).  A new `exp(R)` is first reduced against the
-//! existing witnesses; if `R` is in their span, `exp(R)` is rewritten as a
-//! product of powers of existing generators (e.g. `exp(log 2) = 2`,
-//! `exp(1 + π) = e · exp(π)`); otherwise a new, independent generator is
-//! created.  π's witness `iπ` is purely imaginary while every other witness is
-//! real, so it is automatically independent.
+//! The registry maintains that invariant structurally.  An exponent `R`
+//! (a Laurent polynomial with rational or quadratic-irrational coefficients)
+//! is split into coordinates indexed by *keys* `(monomial, √d)`; distinct keys
+//! are `Q`-linearly independent, so each key gets its **own** generator
+//! `exp(key)` and `exp(R) = Π exp(key)^q`.  Keys that are a single log-type
+//! generator `L = log a` are not given generators: `exp(q·L) = a^q`.
+//! Hence `exp(log 2) = 2` and `exp(1 + π) = e · exp(π)` hold by construction.
+//!
+//! Trigonometry uses imaginary witnesses.  For a key `θ` the generator is
+//! `t = tan(θ / 2n)`, whose witness is `iθ/n` (`e^{iθ/n} = (1+it)/(1-it)`),
+//! and `cos(qθ)`, `sin(qθ)` are rational functions of `t`.  When a finer
+//! subdivision `n` is needed later, older generators are rewritten in terms of
+//! the new one (`tan(mφ) = Im/Re (1+i·tan φ)^m`), keeping one generator per
+//! key.  `π` (witness `iπ`) and `arg(c + di)` for Gaussian primes (witness
+//! `i·arg`, used to evaluate `atan` of rationals) are handled separately, so
+//! Machin-type identities reduce to exact integer relations.
 //!
 //! Consequently a formally non-zero element of the field with only certified
 //! generators is non-zero (assuming Schanuel's conjecture), so its sign can be
