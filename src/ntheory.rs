@@ -1,0 +1,193 @@
+//! Small number-theory helpers: primality, factorization of moderately sized
+//! integers.  Factorization is only used to put logarithms of rationals and
+//! square roots of rationals into canonical form.  When a number cannot be
+//! fully factored within budget the caller is told so and falls back to an
+//! uncertified (but still sound) representation.
+
+use num_bigint::BigInt;
+use num_integer::{Integer, Roots};
+use num_traits::{One, Signed, ToPrimitive, Zero};
+use std::collections::BTreeMap;
+
+fn modpow(b: &BigInt, e: &BigInt, m: &BigInt) -> BigInt {
+    b.modpow(e, m)
+}
+
+/// Miller–Rabin. Deterministic for n < 3.3e24 with the fixed bases; beyond
+/// that it is probabilistic with negligible error (and is only used to decide
+/// how certified a logarithm generator is).
+pub fn is_probable_prime(n: &BigInt) -> bool {
+    if *n < BigInt::from(2) {
+        return false;
+    }
+    for p in [2u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41] {
+        if *n == BigInt::from(p) {
+            return true;
+        }
+        if (n % p).is_zero() {
+            return false;
+        }
+    }
+    let one = BigInt::one();
+    let nm1 = n - &one;
+    let mut d = nm1.clone();
+    let mut s = 0;
+    while d.is_even() {
+        d >>= 1;
+        s += 1;
+    }
+    let mut bases: Vec<BigInt> = [2u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41].iter().map(|&b| BigInt::from(b)).collect();
+    // a few extra pseudo-random bases for huge n
+    let mut x = BigInt::from(0x9E3779B97F4A7C15u64);
+    for _ in 0..16 {
+        x = (&x * BigInt::from(6364136223846793005u64) + 1442695040888963407u64) % (&nm1 - 3) + 2;
+        bases.push(x.clone());
+    }
+    'outer: for a in bases {
+        let mut y = modpow(&a, &d, n);
+        if y == one || y == nm1 {
+            continue;
+        }
+        for _ in 1..s {
+            y = (&y * &y) % n;
+            if y == nm1 {
+                continue 'outer;
+            }
+        }
+        return false;
+    }
+    true
+}
+
+fn pollard_rho(n: &BigInt, budget: u64) -> Option<BigInt> {
+    if n.is_even() {
+        return Some(BigInt::from(2));
+    }
+    for c in 1u32..20 {
+        let c = BigInt::from(c);
+        let f = |x: &BigInt| (x * x + &c) % n;
+        let mut x = BigInt::from(2);
+        let mut y = x.clone();
+        let mut steps = 0;
+        loop {
+            x = f(&x);
+            y = f(&f(&y));
+            let d = (&x - &y).abs().gcd(n);
+            steps += 1;
+            if d == *n {
+                break;
+            }
+            if !d.is_one() {
+                return Some(d);
+            }
+            if steps > budget {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Factor |n| into primes.  Returns `(factors, complete)`; if `complete` is
+/// false, some entries are composite numbers that could not be split.
+pub fn factor(n: &BigInt) -> (BTreeMap<BigInt, u32>, bool) {
+    let mut n = n.abs();
+    let mut out = BTreeMap::new();
+    let mut complete = true;
+    if n.is_zero() {
+        return (out, true);
+    }
+    let mut p: u64 = 2;
+    while p < 10000 {
+        let pb = BigInt::from(p);
+        if &pb * &pb > n {
+            break;
+        }
+        while (&n % p).is_zero() {
+            n /= p;
+            *out.entry(pb.clone()).or_insert(0) += 1;
+        }
+        p += if p == 2 { 1 } else { 2 };
+    }
+    let mut stack = vec![];
+    if !n.is_one() {
+        stack.push(n);
+    }
+    while let Some(m) = stack.pop() {
+        if m.is_one() {
+            continue;
+        }
+        if is_probable_prime(&m) {
+            *out.entry(m).or_insert(0) += 1;
+            continue;
+        }
+        // perfect power?
+        let mut split = false;
+        for k in 2..=(m.bits() as u32) {
+            let r = m.nth_root(k);
+            if r.pow(k) == m {
+                for _ in 0..k {
+                    stack.push(r.clone());
+                }
+                split = true;
+                break;
+            }
+            if r < BigInt::from(2) {
+                break;
+            }
+        }
+        if split {
+            continue;
+        }
+        match pollard_rho(&m, 200_000) {
+            Some(d) => {
+                let e = &m / &d;
+                stack.push(d);
+                stack.push(e);
+            }
+            None => {
+                complete = false;
+                *out.entry(m).or_insert(0) += 1;
+            }
+        }
+    }
+    (out, complete)
+}
+
+/// Write n = f^2 * d with d squarefree (n > 0). `None` if factoring failed.
+pub fn squarefree_decompose(n: &BigInt) -> Option<(BigInt, BigInt)> {
+    let (fs, complete) = factor(n);
+    if !complete {
+        return None;
+    }
+    let mut f = BigInt::one();
+    let mut d = BigInt::one();
+    for (p, e) in fs {
+        f *= p.pow(e / 2);
+        if e % 2 == 1 {
+            d *= p;
+        }
+    }
+    Some((f, d))
+}
+
+pub fn small(n: &BigInt) -> Option<i64> {
+    n.to_i64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn factoring() {
+        let (f, c) = factor(&BigInt::from(360u32));
+        assert!(c);
+        assert_eq!(f.get(&BigInt::from(2)), Some(&3));
+        assert_eq!(f.get(&BigInt::from(3)), Some(&2));
+        let n = BigInt::from(1000003u64) * BigInt::from(998244353u64);
+        let (f, c) = factor(&n);
+        assert!(c);
+        assert_eq!(f.len(), 2);
+        assert_eq!(squarefree_decompose(&BigInt::from(72)), Some((BigInt::from(6), BigInt::from(2))));
+    }
+}
