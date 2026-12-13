@@ -94,6 +94,44 @@ impl AlgNum {
     }
 }
 
+/// Maximum degree of a factor searched for with LLL.
+const MAX_FACTOR_DEGREE: usize = 24;
+
+impl AlgNum {
+    /// Replace the polynomial by a (usually the minimal) factor having this
+    /// number as a root.  Candidates are found with LLL and verified exactly.
+    fn reduce_degree(self) -> AlgNum {
+        let d = poly::degree(&self.poly);
+        if d <= 2 {
+            return self;
+        }
+        let iso = self.isolating_interval().clone();
+        let coef_bits = self.poly.iter().map(|c| c.bits()).max().unwrap_or(0) as i64 + 8;
+        let mag = self.cr.msd(-64).unwrap_or(0).max(0);
+        let candidates = crate::modfactor::possible_factor_degrees(&self.poly);
+        for k in candidates.into_iter().filter(|&k| k >= 2 && k <= MAX_FACTOR_DEGREE) {
+            let k64 = k as i64;
+            // Mignotte: factor coefficients have at most ~ k + coef_bits bits.
+            let hbits = k64 + coef_bits;
+            let prec = (k64 + 1) * (hbits + k64 / 2 + 8) + 32 + k64 * mag;
+            let vals: Vec<BigInt> = (0..=k).map(|i| self.cr.powi(i as i64).appr(-prec)).collect();
+            let Some(c) = crate::lll::integer_relation(&vals) else { continue };
+            let q = poly::trim(c);
+            if poly::degree(&q) < 1 || q.is_empty() {
+                continue;
+            }
+            let g = poly::gcd(&self.poly, &q);
+            let dg = poly::degree(&g);
+            if dg >= 1 && dg < d && poly::count_roots(&poly::sturm(&g), &iso.0, &iso.1) == 1 {
+                let n = AlgNum { poly: g, cr: self.cr.clone(), sturm: OnceLock::new(), iso: OnceLock::new() };
+                let _ = n.iso.set(iso);
+                return n;
+            }
+        }
+        self
+    }
+}
+
 impl Alg {
     pub fn from_int(n: i64) -> Alg {
         Alg::Rat(rat(n))
@@ -117,22 +155,19 @@ impl Alg {
         // rationality test: any rational root has denominator | lc.
         let lc = n.poly.last().unwrap().abs();
         let prec = -(2 * lc.bits() as i64) - 4;
-        loop {
-            let a = n.cr.appr(prec);
-            let lo = dyadic(&(&a - 1), prec);
-            let hi = dyadic(&(&a + 1), prec);
-            let c = simplest_between(&lo, &hi);
-            if *c.denom() <= lc && poly::sign_at(&n.poly, &c) == 0 {
-                // c is a root in an interval of width < 1/lc^2 that contains x.
-                // x is either c or another root; decide with the isolating interval.
-                let (ilo, ihi) = n.isolating_interval().clone();
-                if c > ilo && c <= ihi {
-                    return Alg::Rat(c);
-                }
+        let a = n.cr.appr(prec);
+        let lo = dyadic(&(&a - 1), prec);
+        let hi = dyadic(&(&a + 1), prec);
+        let c = simplest_between(&lo, &hi);
+        if *c.denom() <= lc && poly::sign_at(&n.poly, &c) == 0 {
+            // c is a root in an interval of width < 1/lc^2 that contains x.
+            // x is either c or another root; decide with the isolating interval.
+            let (ilo, ihi) = n.isolating_interval().clone();
+            if c > ilo && c <= ihi {
+                return Alg::Rat(c);
             }
-            break;
         }
-        Alg::Irr(Arc::new(n))
+        Alg::Irr(Arc::new(n.reduce_degree()))
     }
 
     /// All real roots of an integer polynomial, in increasing order.

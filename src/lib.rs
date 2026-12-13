@@ -6,6 +6,8 @@ pub mod cr;
 pub mod field;
 pub mod float;
 pub mod gens;
+pub mod lll;
+pub mod modfactor;
 pub mod ntheory;
 pub mod poly;
 mod real;
