@@ -339,10 +339,15 @@ fn coords(p: &Poly) -> Option<BTreeMap<Key, BigRational>> {
 // ---------------------------------------------------------------------------
 // exp and log
 
+/// Largest exponent denominator `b` for which `exp((a/b)·log s)` is expanded
+/// exactly as `s^(a/b)` (the exact root has degree `b`).
+const MAX_EXP_LOG_DENOM: u32 = 64;
+
 /// Decompose `exp(x)` over its coordinates.  Coordinates (monomial × √d) are
 /// Q-linearly independent, so each one gets its own generator `exp(m·√d)`,
 /// except a coordinate that is a single log-type generator `L` (then
-/// `exp(q·L) = arg(L)^q`).
+/// `exp(q·L) = arg(L)^q`).  `None` if `x` is outside the machinery, or if such
+/// a `q` exceeds `MAX_EXP_LOG_DENOM` / `MAX_POWI_EXPONENT`.
 fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
     let p = x.as_poly()?;
     let v = coords(p)?;
@@ -353,6 +358,15 @@ fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
             let g = m.0[0].0;
             let kind = r.gens[g as usize].kind.clone();
             if matches!(kind, GenKind::LogInt(_) | GenKind::LogGen(_) | GenKind::LogOf(_)) {
+                // exp(q·log a) = a^q needs an exact q-th power (a degree-denom(q)
+                // radical); beyond these bounds that is infeasible, and giving the
+                // coordinate its own generator would break certification, so fall
+                // back to an uncertified exp.
+                if *q.denom() > BigInt::from(MAX_EXP_LOG_DENOM)
+                    || q.numer().magnitude() > &num_bigint::BigUint::from(crate::MAX_POWI_EXPONENT)
+                {
+                    return None;
+                }
                 out.push((g, q, kind));
                 continue;
             }
@@ -393,7 +407,7 @@ pub fn exp_frac(x: &Frac, result_cr: &CR) -> Frac {
                 GenKind::LogGen(h) => Frac::from_poly(Poly::term(Monomial::generator(h).pow(&q), Alg::one())),
                 GenKind::LogInt(n) => Alg::Rat(BigRational::from_integer(n))
                     .pow_rational(&q)
-                    .map_or_else(|| unreachable!("positive base"), Frac::constant),
+                    .map_or_else(|| unreachable!("positive base, exponent bounded by exp_reduce"), Frac::constant),
                 GenKind::LogOf(sfrac) => frac_pow(&sfrac, &q),
                 _ => unreachable!(),
             };
@@ -427,7 +441,17 @@ pub fn exp_frac(x: &Frac, result_cr: &CR) -> Frac {
             }
         }
     }
-    let id = lock().push(GenKind::ExpOf(x.clone()), result_cr.clone(), false, true);
+    let mut r = lock();
+    // re-check under the lock: another thread may have registered exp(x) meanwhile
+    for g in &r.gens {
+        if let GenKind::ExpOf(y) = &g.kind
+            && y.formally_eq(x)
+        {
+            return Frac::generator(g.id);
+        }
+    }
+    let id = r.push(GenKind::ExpOf(x.clone()), result_cr.clone(), false, true);
+    drop(r);
     Frac::generator(id)
 }
 
@@ -613,7 +637,18 @@ pub fn root_frac(x: &Frac, n: u32, result_cr: Option<CR>) -> Frac {
         let b = frac_cr(x);
         if n == 2 { b.sqrt() } else { b.ln().mul(&CR::from_rational(q.clone())).exp() }
     });
-    let id = lock().push(GenKind::RootOf(n, x.clone()), cr, false, true);
+    let mut r = lock();
+    // re-check under the lock: another thread may have registered this root meanwhile
+    for g in &r.gens {
+        if let GenKind::RootOf(k, t) = &g.kind
+            && *k == n
+            && t.formally_eq(x)
+        {
+            return Frac::generator(g.id);
+        }
+    }
+    let id = r.push(GenKind::RootOf(n, x.clone()), cr, false, true);
+    drop(r);
     Frac::generator(id)
 }
 
@@ -1021,7 +1056,17 @@ pub fn atan_frac(x: &Frac, result_cr: &CR) -> Frac {
         }
     }
     let positive = result_cr.sign_limited(neg_limit()) == Some(1);
-    let id = lock().push(GenKind::AtanOf(x.clone()), result_cr.clone(), false, positive);
+    let mut r = lock();
+    // re-check under the lock: another thread may have registered atan(x) meanwhile
+    for g in &r.gens {
+        if let GenKind::AtanOf(y) = &g.kind
+            && y.formally_eq(x)
+        {
+            return Frac::generator(g.id);
+        }
+    }
+    let id = r.push(GenKind::AtanOf(x.clone()), result_cr.clone(), false, positive);
+    drop(r);
     Frac::generator(id)
 }
 

@@ -562,7 +562,9 @@ impl Alg {
     }
 
     /// `self^q` for rational q (self > 0 required unless q is an integer
-    /// or has odd denominator).  Returns `None` for negative powers of zero.
+    /// or has odd denominator).  Returns `None` for negative powers of zero,
+    /// even roots of negative numbers, and exponents whose denominator does
+    /// not fit in a `u32` or whose numerator does not fit in an `i64`.
     #[must_use]
     pub fn pow_rational(&self, q: &BigRational) -> Option<Self> {
         let den = q.denom().to_u32()?;

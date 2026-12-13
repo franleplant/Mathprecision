@@ -58,3 +58,34 @@ fn negative_values_rounding_to_zero_keep_their_sign() {
     assert_eq!(format!("{:.0}", Real::rational(-1, 2)), "-0");
     assert_eq!(format!("{:.2}", Real::rational(1, 1000)), "0.00");
 }
+
+#[test]
+fn exp_of_log_with_huge_denominator_does_not_panic_or_hang() {
+    let x = r(2).ln().unwrap() * Real::rational(1, 1_i64 << 40);
+    // Must answer (any answer) rather than panic.
+    let _ = (x.exp() * x.exp()).try_eq(&(x * r(2)).exp());
+    let y = r(2).ln().unwrap() * Real::rational(1, 1_000_003);
+    let _ = y.exp().to_rational();
+    // Small denominators are still certified exactly.
+    assert_eq!((r(3).ln().unwrap() * Real::rational(1, 2)).exp(), r(3).sqrt().unwrap());
+}
+
+#[test]
+fn equal_values_built_on_different_threads_compare_equal() {
+    let vals: Vec<Real> = std::thread::scope(|s| {
+        #[allow(clippy::needless_collect, reason = "spawn all threads before joining any")]
+        let hs: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    let v = (r(7) + Real::pi()).atan();
+                    assert!(!v.is_rational()); // forces the symbolic form concurrently
+                    v
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for v in &vals[1..] {
+        assert_eq!(v.try_eq(&vals[0]), Ok(true));
+    }
+}

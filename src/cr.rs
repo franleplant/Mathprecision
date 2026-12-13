@@ -369,16 +369,12 @@ impl CR {
     /// `|x|` could not be separated from zero at that precision.
     #[must_use]
     pub fn sign_limited(&self, limit: i64) -> Option<i32> {
-        self.msd(limit)?;
-        // msd found means |appr| >= 2 at that precision, so the sign is that of appr.
-        let mut p = 0;
-        loop {
-            let a = self.appr(p);
-            if a.abs() >= BigInt::from(2) {
-                return Some(if a.is_positive() { 1 } else { -1 });
-            }
-            p -= 16;
-        }
+        let m = self.msd(limit)?;
+        // |x| > 2^(m-1), so x·2^-(m-1) has magnitude > 1 and any `appr(m-1)`
+        // (within 1 of it) is non-zero with the sign of x.  msd evaluated at a
+        // precision <= m-1, so this is answered from the cache.
+        let a = self.appr(m - 1);
+        Some(if a.is_positive() { 1 } else { -1 })
     }
 
     /// Sign of a number known to be non-zero (diverges if it is zero).
@@ -606,9 +602,6 @@ fn eval_mul(x: &CR, y: &CR, p: i64) -> BigInt {
     let px = p - uy - 3;
     let py = p - ux - 3;
     let xx = x.appr(px);
-    if xx.is_zero() && ux < p - 8 {
-        // still fine; fall through
-    }
     let yy = y.appr(py);
     shift_round(&(xx * yy), px + py - p)
 }
