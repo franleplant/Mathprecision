@@ -34,6 +34,28 @@ assert_eq!(format!("{:.20}", Real::pi()), "3.14159265358979323846");
 assert_eq!(r(10).powi(22).unwrap().sin().to_f64(), -0.8522008497671888);
 ```
 
+## Demos
+
+Each demo is a `cargo run --release --example <name>` away.
+
+| Demo | What it shows |
+|------|---------------|
+| [`calc`](examples/calc.rs) | An exact calculator: `cargo run --release --example calc -- "exp(pi*sqrt(163)) - 640320^3 - 744"` prints the value to any number of digits, the correctly rounded `f64`, the exact symbolic form and whether the value is rational, algebraic or certified transcendental. Comparisons (`sqrt(2)*sqrt(3) == sqrt(6)`) are decided exactly. With no argument it reads one expression per line. |
+| [`float_traps`](examples/float_traps.rs) | Classic floating-point failures next to exact results: `0.1 + 0.2`, Rump's polynomial (`f64` says `-1.18e21`, the truth is `-54767/66192`), Muller's recurrence (`f64` converges to 100, the truth is 6), catastrophic cancellation, summation order, Ramanujan's constant. |
+| [`identities`](examples/identities.rs) | A gallery of 20 identities proved exactly (Machin, denesting, Cardano, Ramanujan's `∛(∛2 - 1)`, `3 ln φ = ln(2 + √5)`, the heptagon identity, `asin(sin 3) = π - 3`, …) and 8 famous near-misses separated exactly (`e^π - π ≠ 20`, `sin(2017·⁵√2) ≠ -1` with a gap of `2·10^-17`, …). |
+| [`geometry`](examples/geometry.rs) | Exact geometric predicates: the `f64` orientation test gets 408 of 576 signs wrong on a grid of nearly collinear points, the exact one none; pentagram incidences and golden ratios proved; the long diagonals of a hexagon rotated by an irrational angle proved concurrent. |
+
+Example output (`identities`):
+
+```text
+  true   Ramanujan: ∛(∛2 - 1) = ∛(1/9) - ∛(2/9) + ∛(4/9)      (30.2ms)
+  true   3 ln φ = ln(2 + √5)                                  (231.1µs)
+  true   e^(√2+√3) = e^√2 · e^√3                              (25.8ms)
+  true   asin(sin 3) = π - 3                                  (830.0µs)
+  false  e^(π√163) = 640320³ + 744                            gap 7.499e-13 (273.3µs)
+  false  sin(2017 · ⁵√2) = -1                                 gap 2.143e-17 (86.1µs)
+```
+
 ## The guarantee, stated carefully
 
 Every answer the library gives is **correct, unconditionally**. Equality is
@@ -85,9 +107,22 @@ algebraic numbers, together with a cached constructive-real approximation.
   Sturm sequences. Quadratic irrationals have closed-form fast paths. Any root
   of any integer polynomial is available (`Real::roots_of`).
 - **Transcendental generators.** These are `π`, `log p` for primes `p`,
-  `exp(key)` for each independent exponent coordinate, `log` of generators,
-  and `tan(θ/2n)` for each independent trigonometric angle. Arguments of
-  Gaussian primes, `arg(c + di)`, are used to evaluate `atan` of rationals.
+  `log α` for algebraic numbers `α`, `exp(key)` for each independent exponent
+  coordinate, `log` of generators, and `tan(sθ/2)` for each independent
+  trigonometric angle. Arguments of Gaussian primes, `arg(c + di)`, are used to
+  evaluate `atan` of rationals.
+- **Coordinates over radicals.** An exponent or angle with algebraic
+  coefficients is split over real radicals `Π p_i^(e_i)` (distinct primes,
+  `0 ≤ e_i < 1`), which are linearly independent over `Q` by Besicovitch's
+  theorem. The expansion is found by LLL and then verified exactly, so
+  `exp(√2 + √3) = exp(√2)·exp(√3)` and `exp(∛2)` are certified.
+- **Relations found by lattice reduction, then proved.** `log` of an
+  algebraic number is related to existing logs (`3 ln φ = ln(2 + √5)`,
+  `ln(2 + √2) = ½ ln 2 + ln(1 + √2)`), and `atan` to existing angles
+  (`atan(tan 1) = 1`, `asin(sin 3) = π - 3`, `2 atan(√5 - 2) = atan(1/2)`,
+  `atan √2 + atan(1/√2) = π/2`). LLL proposes a relation and it is used only
+  after an exact check, so a wrong candidate can cost time but never
+  correctness.
 - **Rewrite rules** keep the representation canonical enough that
   `exp(log x) = x`, `log(exp x) = x`, `exp(a)·exp(-a) = 1`, `(√x)² = x`, the
   trigonometric addition formulas, and Machin-type identities all hold
@@ -97,13 +132,28 @@ algebraic numbers, together with a cached constructive-real approximation.
 
 Each certified generator `g` has a *witness* `x_g`: both `x_g` and `exp(x_g)`
 lie in the field. For example, `π` has witness `iπ` (`e^{iπ} = -1`), `log p`
-has witness `log p`, `exp(R)` has witness `R`, and `tan(θ/2n)` has witness
-`iθ/n`. Schanuel's conjecture then implies that the generators are
+has witness `log p`, `exp(R)` has witness `R`, and `tan(sθ/2)` has witness
+`isθ`. Schanuel's conjecture then implies that the generators are
 algebraically independent over `Q̄` exactly when their witnesses are linearly
 independent over `Q`. The registry in `src/gens.rs` maintains that linear
 independence by construction: there is one generator per `Q`-independent
 coordinate key, and dependent combinations are rewritten into existing
 generators.
+
+A new `log α` (α algebraic, not a pure radical) is certified when α is
+provably multiplicatively independent of the primes and of the earlier
+certified algebraic logs. Two exact sufficient tests are used:
+
+- *Minkowski:* every number field other than `Q` is ramified at some prime,
+  so if no prime ramifies in both `Q(α)` and the fields of the earlier logs,
+  any relation would make a power of α rational, which is impossible for a
+  non-radical.
+- *Kummer theory:* in the quadratic case, `√d` lies in the multiquadratic
+  field of the earlier logs only if `d` is a product of their discriminants
+  modulo squares.
+
+So `ln φ`, `ln(1 + √2)`, `ln(1 + √3)` and the log of the plastic number are
+all certified.
 
 So a value whose numerator is formally nonzero over certified generators is
 truly nonzero. Refining its approximation must eventually determine its sign.
@@ -112,10 +162,12 @@ Formal zero is detected exactly.
 ### Uncertified values
 
 Some values stay sound but are not covered by the termination argument, for
-example `log(1 + π)`, `exp` of a non-polynomial, `√(1 + π)`, or `sin` of
-arguments too complicated for the angle machinery. These values are
-**uncertified**: arithmetic with them is still exact, and simple identities
-such as `exp(log(1 + π)) = 1 + π` still hold formally. A comparison that does
+example `log(1 + π)`, `exp` of a non-polynomial, `√(1 + π)`, `sin(sin 1)`, or
+`atan √2`. These values are **uncertified**: arithmetic with them is still
+exact, and identities such as `exp(log(1 + π)) = 1 + π`,
+`sin(sin 1)² + cos(sin 1)² = 1` and `sin(2 sin 1) = 2 sin(sin 1) cos(sin 1)`
+still hold formally: every non-polynomial angle gets its own (uncertified)
+angle generator, shared by its rational multiples. A comparison that does
 not reduce to formal zero, though, is attempted only up to the precision limit.
 `Real::is_certified()` tells you which kind you have.
 
@@ -128,7 +180,8 @@ not reduce to formal zero, though, is attempted only up to the precision limit.
 | transcendental  | `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`, `log2`, `log10`, `sin`, `cos`, `sin_cos`, `tan`, `atan`, `atan2`, `asin`, `acos`, `hypot`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `to_radians`, `to_degrees`, `tau` |
 | comparison      | `Eq`/`Ord` (`==`, `<`, `sort()`, `BTreeMap` keys), `try_eq`, `try_cmp`, `try_signum`, `signum`, `is_zero`/`try_is_zero`, `max`, `min` |
 | rounding to integers | `floor`, `ceil`, `trunc`, `round` (ties away from zero), `try_round_half_even`, `fract`, and `try_*` forms |
-| inspection      | `is_rational`, `to_rational`, `is_algebraic`, `algebraic_polynomial`, `is_certified`, `symbolic`, `approx(bits)` |
+| inspection      | `is_rational`, `to_rational`, `is_algebraic`, `algebraic_polynomial`, `is_certified`, `is_huge`, `symbolic`, `approx(bits)` |
+| hashing         | `Hash` (consistent with `Eq`: the correctly rounded `f64` is hashed), so `HashSet<Real>` and `HashMap<Real, _>` work |
 | output          | `to_f64`/`try_to_f64`, `to_f32`/`try_to_f32` (correctly rounded, ties to even), `Display` (`{}`, `{:.N}`, width/fill/`+`/`0` flags; exact for terminating decimals built from rationals by `+ - * /` and integer powers), `LowerExp` (`{:e}`, `{:.Ne}`), `to_decimal(n)`, `to_scientific(n)`, `Debug` (symbolic form with approximation) |
 
 Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
@@ -140,12 +193,24 @@ Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
   independent transcendental generators can take much longer, because
   resultants and polynomial degrees grow.
 - Rational functions are not reduced by a multivariate gcd, so common factors
-  are cancelled only when they are monomials or constants.
-- Exponents and angles are split into coordinates only when their algebraic
-  coefficients are rational or quadratic irrationals. Anything else becomes an
-  uncertified generator.
-- Multiple-angle expansions are capped, so `sin(q·θ)` needs a small
-  denominator for `q`. Beyond the cap the value becomes uncertified.
+  are cancelled only when they are monomials or constants. To keep every
+  operation bounded, a field operation whose operands are very large
+  (product of term counts above 250 000) yields a fresh uncertified generator
+  carrying the exact numeric value instead of the symbolic form.
+- Algebraic coefficients of exponents and angles are expanded over radicals
+  only when they lie in a radical field found among small candidates
+  (degree ≤ 12, at most 40 candidate radicals); otherwise the value is
+  uncertified.
+- `log` of algebraic numbers is certified only when the ramification or
+  quadratic test above succeeds (for example `ln(5 + 2√6)` after
+  `ln(√2 + √3)` is related, not certified); `atan` of irrational algebraic
+  numbers is certified only when it is related to `π`, Gaussian-prime
+  arguments or other angles; otherwise both stay uncertified.
+- Multiple-angle expansions are capped: a value `sin(q·θ)` must be at most 48
+  times the angle generator's angle, and refining an angle's scale may not
+  push any existing value past that cap. Values beyond it use an auxiliary
+  uncertified generator (formal identities among multiples of the same
+  angle still hold, so `sin(1000)² + cos(1000)² = 1` is decided).
 - `exp` of arguments above about `10^15` cannot be approximated: the value
   has more than `10^15` bits. Such values (`Real::is_huge`) are still
   compared, rounded and printed exactly when the symbolic form decides the
@@ -156,11 +221,13 @@ Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
   fractional digits) are limited to `±10^6`, and `powi`
   exponents to `2^24`. Beyond that the call returns an error instead of
   exhausting memory.
-- The generator registry is process-global. Whether a trigonometric value is
-  certified can depend on which angle subdivisions were created earlier in
-  the process.
-- There is no `Hash`: no canonical form is cheap enough to hash consistently
-  with exact equality.
+- The generator registry is process-global. Whether a value is *certified*
+  (not whether an answer is *correct*, which never depends on history) can
+  depend on what was computed earlier in the process: angle subdivisions,
+  and which algebraic logs were certified first.
+- `Hash` is consistent with `Eq` except in one corner: an uncertified value
+  whose own `f64` rounding is undecidable hashes to a shared bucket, even if
+  it is formally equal to a certified value.
 
 ## Layout
 
@@ -194,7 +261,9 @@ See [`verification/README.md`](verification/README.md):
 - trigonometry tests;
 - scaling and regression tests;
 - randomized fuzz tests;
-- the proptest suite (`tests/prop.rs`).
+- the proptest suite (`tests/prop.rs`);
+- the critique cases (`tests/critique.rs`): radical keys, algebraic logs,
+  inverse trigonometry, large and nested angles, hashing.
 
 Laws are checked *exactly*.
 `examples/verify_dump.rs` prints 74 values to 120 digits for comparison

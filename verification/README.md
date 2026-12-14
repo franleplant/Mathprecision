@@ -74,6 +74,34 @@ that is truly zero. With the soundness bug, this value was certified and
 formally nonzero, so the test hung or divided by it. `tests/scale.rs` holds
 workloads that used to hang or overflow the stack.
 
+## 6. "Guess numerically, prove exactly"
+
+Several decisions start from a numeric guess: LLL proposes an expansion of
+an algebraic coefficient over radicals, a multiplicative relation between
+algebraic logarithms, or an integer relation between angles. **No guess is
+ever used unverified.** Each candidate is checked exactly before use: equality
+of algebraic numbers with exact `Alg` arithmetic, `c^n = Π a_j^(m_j)` exactly,
+and `sin y = x·cos y` formally plus a branch check. A bad guess can only cost
+a missed simplification, never a wrong answer. `tests/critique.rs` covers
+these paths. Its tests run in parallel against the shared generator
+registry, which exercises the re-check-under-lock logic: a relation search
+is redone if another thread registered a related generator meanwhile.
+
+## 7. Bounded cost
+
+Randomized stress runs (40 seeds × 40 random rational angle pairs, checking
+`sin² + cos² = 1`, the addition law and `cos(x + π) = −cos x`) found
+workloads taking minutes. Two causes were fixed:
+
+- Angle-scale refinements compounded across history: each refinement
+  rewrote older values as polynomials of degree `m·f`. Refinements are now
+  only allowed while every existing value stays within the multiple cap.
+- Dense multivariate products: a field operation whose operands' term
+  counts multiply past 250 000 now yields an uncertified generator carrying
+  the exact numeric value.
+
+After both fixes the worst seed took 1.9 s.
+
 ## What is *not* formally verified
 
 These are tested, not proved:

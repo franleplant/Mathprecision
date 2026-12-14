@@ -32,7 +32,7 @@ jobs:
       - name: Unit, integration, property and doc tests (release)
         run: cargo test --release
       - name: Debug build (overflow checks, debug assertions)
-        run: cargo test --lib --test exact --test trig --test scale
+        run: cargo test --lib --test exact --test trig --test scale --test critique
 
   kani:
     runs-on: ubuntu-latest

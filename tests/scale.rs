@@ -102,8 +102,11 @@ fn limits_apply_to_values_not_representations() {
 
 #[test]
 fn lower_exp_marks_undecidable_values_as_approximate() {
-    // asin(sin 1) - 1 is zero but not recognized as such (uncertified)
-    let x = r(1).sin().asin().unwrap() - r(1) + r(10);
+    // ln(1+π) + ln(1-π+π²) - ln(1+π³) is zero but not recognized as such:
+    // logs of non-monomials are separate uncertified generators
+    let p = Real::pi();
+    let l = |x: Real| x.ln().unwrap();
+    let x = l(r(1) + &p) + l(r(1) - &p + &p * &p) - l(r(1) + p.powi(3).unwrap()) + r(10);
     assert_eq!(format!("{x:.3e}"), "~1.000e1");
 }
 

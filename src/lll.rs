@@ -123,8 +123,10 @@ pub fn integer_relation(vals: &[BigInt]) -> Option<Vec<BigInt>> {
         })
         .collect();
     lll(&mut basis);
-    let best =
-        basis.into_iter().min_by_key(|r| r[..n].iter().map(num_traits::Signed::abs).max().unwrap_or_default())?;
+    // the shortest reduced vector overall: small coefficients *and* a small
+    // residual `sum c_i vals_i` (a row with tiny coefficients but a large
+    // residual is not a relation)
+    let best = basis.into_iter().min_by_key(|r| r.iter().map(num_traits::Signed::abs).max().unwrap_or_default())?;
     let c: Vec<BigInt> = best[..n].to_vec();
     if c.iter().all(num_traits::Zero::is_zero) { None } else { Some(c) }
 }

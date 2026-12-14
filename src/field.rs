@@ -407,6 +407,11 @@ impl Frac {
         Self { num, den }
     }
 
+    /// Number of terms of numerator and denominator (a cost measure).
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.num.terms.len() + self.den.terms.len()
+    }
     /// True if the fraction is formally zero.
     #[must_use]
     pub fn is_zero(&self) -> bool {

@@ -70,6 +70,9 @@ const MAX_LAZY_DEPTH: u32 = 1000;
 
 /// Precision (bits) of the cheap numerical sign test tried before any
 /// symbolic work.
+/// Largest product of operand term counts for which a field operation is
+/// computed exactly (see `Real::binary`).
+const MAX_FIELD_OP_COST: usize = 250_000;
 const QUICK_SIGN_BITS: i64 = 128;
 
 /// An exact real number.
@@ -165,9 +168,22 @@ impl Real {
     }
 
     /// A lazy field operation (`+ - * /`).
+    ///
+    /// The exact result is computed only while its cost (the product of the
+    /// operands' term counts) stays within [`MAX_FIELD_OP_COST`]; beyond that
+    /// the result becomes a fresh *uncertified* generator carrying its numeric
+    /// value.  That keeps every operation bounded at the price of possibly
+    /// `Undecidable` comparisons for such huge expressions, and is sound.
     fn binary(&self, o: &Self, cr: CR, op: impl FnOnce(&Frac, &Frac) -> Frac + Send + 'static) -> Self {
         let (a, b) = (self.clone(), o.clone());
-        Self::lazy(cr, self.depth.max(o.depth) + 1, self.rat && o.rat, move || op(a.f(), b.f()))
+        let rcr = cr.clone();
+        Self::lazy(cr, self.depth.max(o.depth) + 1, self.rat && o.rat, move || {
+            let (fa, fb) = (a.f(), b.f());
+            if fa.size().saturating_mul(fb.size()) > MAX_FIELD_OP_COST {
+                return Frac::generator(gens::fresh_opaque(rcr));
+            }
+            op(fa, fb)
+        })
     }
 
     // ----- constructors ---------------------------------------------------
@@ -269,7 +285,7 @@ impl Real {
     ///
     /// Exact for certified values (`None` then means irrational).  For
     /// uncertified values `None` only means "not formally rational": a value
-    /// such as `asin(sin 1) - 1` is zero but is not recognized as such.
+    /// such as `ln(1+π) + ln(1-π+π²) - ln(1+π³)` is zero but is not recognized as such.
     #[must_use]
     pub fn to_rational(&self) -> Option<BigRational> {
         self.f().as_constant()?.as_rational().cloned()
@@ -1328,6 +1344,23 @@ impl PartialOrd for Real {
 impl Ord for Real {
     fn cmp(&self, o: &Self) -> Ordering {
         self.cmp_exact(o)
+    }
+}
+
+/// Hash consistent with exact equality: equal numbers have the same correctly
+/// rounded `f64`, so its bits are hashed (`-0.0` folded into `0.0`).  Values
+/// whose rounding is undecidable (uncertified values within the precision
+/// limit of an `f64` rounding boundary, and [`Real::is_huge`] values) all
+/// hash alike; distinct values may of course collide.
+///
+/// Caveat: an uncertified value whose own rounding is undecidable hashes to
+/// that shared bucket even if it is formally equal to a certified value that
+/// rounds normally.  Hash certified values (or values of one kind) when the
+/// key set may contain such edge cases.
+impl std::hash::Hash for Real {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let bits = self.try_to_f64().map_or(0, |v| if v == 0.0 { 0 } else { v.to_bits() });
+        state.write_u64(bits);
     }
 }
 
