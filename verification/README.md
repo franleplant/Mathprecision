@@ -97,8 +97,9 @@ workloads taking minutes. Two causes were fixed:
   rewrote older values as polynomials of degree `m·f`. Refinements are now
   only allowed while every existing value stays within the multiple cap.
 - Dense multivariate products: a field operation whose operands' term
-  counts multiply past 250 000 now yields an uncertified generator carrying
-  the exact numeric value.
+  counts multiply past 250 000 (for sums and differences of polynomials:
+  add up past it) now yields an uncertified generator carrying the exact
+  numeric value.
 
 After both fixes the worst seed took 1.9 s.
 

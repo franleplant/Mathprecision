@@ -1232,6 +1232,20 @@ fn trig_reduce(x: &Frac) -> Option<Vec<Factor>> {
         return Some(vec![opaque_angle(x)?]);
     };
     let mut r = lock();
+    // Multiples of π, Gaussian-prime arguments and atan generators expand
+    // into polynomials of degree ~ numerator · denominator (Chebyshev
+    // polynomials, Gaussian integer powers, complex powers); keep them small.
+    // Checked before any angle-table change, so `None` leaves it untouched.
+    for ((m, d), q) in &v {
+        if d.is_empty()
+            && m.0.len() == 1
+            && m.0[0].1.is_one()
+            && matches!(r.gens[m.0[0].0 as usize].kind, GenKind::Pi | GenKind::GaussArg(..) | GenKind::AtanOf(_))
+            && (q.numer().bits() > 12 || q.denom().bits() > 7)
+        {
+            return None;
+        }
+    }
     let mut out = vec![];
     for ((m, d), q) in v {
         if d.is_empty() && m.0.len() == 1 && m.0[0].1.is_one() {

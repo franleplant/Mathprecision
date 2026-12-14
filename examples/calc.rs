@@ -246,12 +246,13 @@ fn call(name: &str, a: &[Real]) -> PResult<Real> {
         "asinh" => one(&|x| Ok(x.asinh())),
         "acosh" => one(&Real::acosh),
         "atanh" => one(&Real::atanh),
-        "abs" => one(&|x| Ok(x.abs())),
+        // the try_ forms: an undecidable sign or comparison is reported, not a panic
+        "abs" => one(&|x| Ok(if x.try_signum()? < 0 { -x } else { x.clone() })),
         "floor" => one(&|x| x.try_floor().map(Real::from)),
-        "ceil" => one(&|x| Ok(x.ceil().into())),
+        "ceil" => one(&|x| (-x).try_floor().map(|f| Real::from(-f))),
         "hypot" => two(&Real::hypot),
-        "min" => two(&|x, y| Ok(x.clone().min(y.clone()))),
-        "max" => two(&|x, y| Ok(x.clone().max(y.clone()))),
+        "min" => two(&|x, y| Ok(if x.try_cmp(y)?.is_le() { x.clone() } else { y.clone() })),
+        "max" => two(&|x, y| Ok(if x.try_cmp(y)?.is_ge() { x.clone() } else { y.clone() })),
         _ => Err(format!("unknown function {name}")),
     }
 }

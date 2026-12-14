@@ -195,7 +195,9 @@ Errors are `Error::{DivisionByZero, Domain, Undecidable, Parse}`.
 - Rational functions are not reduced by a multivariate gcd, so common factors
   are cancelled only when they are monomials or constants. To keep every
   operation bounded, a field operation whose operands are very large
-  (product of term counts above 250 000) yields a fresh uncertified generator
+  (product of term counts above 250 000; for sums and differences of
+  polynomials, which take linear time, the sum of the term counts) yields a
+  fresh uncertified generator
   carrying the exact numeric value instead of the symbolic form.
 - Algebraic coefficients of exponents and angles are expanded over radicals
   only when they lie in a radical field found among small candidates

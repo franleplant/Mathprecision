@@ -68,11 +68,12 @@ pub const MAX_POWI_EXPONENT: u64 = 1 << 24;
 /// symbolic forcing and of approximation evaluation).
 const MAX_LAZY_DEPTH: u32 = 1000;
 
+/// Largest cost (see `Real::binary`) for which a field operation is computed
+/// exactly.
+const MAX_FIELD_OP_COST: usize = 250_000;
+
 /// Precision (bits) of the cheap numerical sign test tried before any
 /// symbolic work.
-/// Largest product of operand term counts for which a field operation is
-/// computed exactly (see `Real::binary`).
-const MAX_FIELD_OP_COST: usize = 250_000;
 const QUICK_SIGN_BITS: i64 = 128;
 
 /// An exact real number.
@@ -169,17 +170,24 @@ impl Real {
 
     /// A lazy field operation (`+ - * /`).
     ///
-    /// The exact result is computed only while its cost (the product of the
-    /// operands' term counts) stays within [`MAX_FIELD_OP_COST`]; beyond that
-    /// the result becomes a fresh *uncertified* generator carrying its numeric
-    /// value.  That keeps every operation bounded at the price of possibly
-    /// `Undecidable` comparisons for such huge expressions, and is sound.
-    fn binary(&self, o: &Self, cr: CR, op: impl FnOnce(&Frac, &Frac) -> Frac + Send + 'static) -> Self {
+    /// The exact result is computed only while its cost stays within
+    /// [`MAX_FIELD_OP_COST`]: the sum of the operands' term counts for an
+    /// `additive` operation on two polynomials (linear work), else their
+    /// product.  Beyond that the result becomes a fresh *uncertified*
+    /// generator carrying its numeric value.  That keeps every operation
+    /// bounded at the price of possibly `Undecidable` comparisons for such
+    /// huge expressions, and is sound.
+    fn binary(&self, o: &Self, cr: CR, additive: bool, op: impl FnOnce(&Frac, &Frac) -> Frac + Send + 'static) -> Self {
         let (a, b) = (self.clone(), o.clone());
         let rcr = cr.clone();
         Self::lazy(cr, self.depth.max(o.depth) + 1, self.rat && o.rat, move || {
             let (fa, fb) = (a.f(), b.f());
-            if fa.size().saturating_mul(fb.size()) > MAX_FIELD_OP_COST {
+            let cost = if additive && fa.as_poly().is_some() && fb.as_poly().is_some() {
+                fa.size().saturating_add(fb.size())
+            } else {
+                fa.size().saturating_mul(fb.size())
+            };
+            if cost > MAX_FIELD_OP_COST {
                 return Frac::generator(gens::fresh_opaque(rcr));
             }
             op(fa, fb)
@@ -543,7 +551,7 @@ impl Real {
         if o.try_signum()? == 0 {
             return Err(Error::DivisionByZero);
         }
-        Ok(self.binary(o, self.cr.div(&o.cr), Frac::div))
+        Ok(self.binary(o, self.cr.div(&o.cr), false, Frac::div))
     }
     /// The reciprocal `1 / self`.
     ///
@@ -1185,13 +1193,13 @@ impl Neg for Real {
 }
 
 fn add(a: &Real, b: &Real) -> Real {
-    a.binary(b, a.cr.add(&b.cr), Frac::add)
+    a.binary(b, a.cr.add(&b.cr), true, Frac::add)
 }
 fn sub(a: &Real, b: &Real) -> Real {
-    a.binary(b, a.cr.sub(&b.cr), Frac::sub)
+    a.binary(b, a.cr.sub(&b.cr), true, Frac::sub)
 }
 fn mul(a: &Real, b: &Real) -> Real {
-    a.binary(b, a.cr.mul(&b.cr), Frac::mul)
+    a.binary(b, a.cr.mul(&b.cr), false, Frac::mul)
 }
 fn div(a: &Real, b: &Real) -> Real {
     a.checked_div(b).unwrap_or_else(|e| panic!("{e}"))
