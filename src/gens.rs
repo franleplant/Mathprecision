@@ -22,19 +22,23 @@
 //! `Q`-linearly independent.
 //!
 //! The registry maintains that invariant structurally.  An exponent `R`
-//! (a Laurent polynomial with rational or quadratic-irrational coefficients)
-//! is split into coordinates indexed by *keys* `(monomial, √d)`; distinct keys
-//! are `Q`-linearly independent, so each key gets its **own** generator
+//! (a Laurent polynomial with algebraic coefficients) is split into
+//! coordinates indexed by *keys* `(monomial, ρ)`, where `ρ = Π p_i^(e_i)` is
+//! a real radical over distinct primes with `0 <= e_i < 1` (each coefficient
+//! is expanded over such radicals, numerically by LLL and then verified
+//! exactly); distinct keys are `Q`-linearly independent (Besicovitch), so each key gets its **own** generator
 //! `exp(key)` and `exp(R) = Π exp(key)^q`.  Keys that are a single log-type
 //! generator `L = log a` are not given generators: `exp(q·L) = a^q`.
 //! Hence `exp(log 2) = 2` and `exp(1 + π) = e · exp(π)` hold by construction.
 //!
 //! Trigonometry uses imaginary witnesses.  For a key `θ` the generator is
-//! `t = tan(θ / 2n)`, whose witness is `iθ/n` (`e^{iθ/n} = (1+it)/(1-it)`),
-//! and `cos(qθ)`, `sin(qθ)` are rational functions of `t`.  When a finer
-//! subdivision `n` is needed later, older generators are rewritten in terms of
-//! the new one (`tan(mφ) = Im/Re (1+i·tan φ)^m`), keeping one generator per
-//! key.  `π` (witness `iπ`) and `arg(c + di)` for Gaussian primes (witness
+//! `t = tan(sθ/2)` for a rational scale `s`, whose witness is `isθ`
+//! (`e^{isθ} = (1+it)/(1-it)`), and `cos(qθ)`, `sin(qθ)` are rational
+//! functions of `t` whenever `q/s` is an integer.  The scale starts at the
+//! first multiple used (so `sin(1000)` uses `tan(500)`); when a multiple that
+//! is not an integer multiple of `s` appears, `s` is refined to the rational
+//! gcd and older generators are rewritten in terms of the new one
+//! (`tan(mφ) = Im/Re (1+i·tan φ)^m`), keeping one generator per key.  `π` (witness `iπ`) and `arg(c + di)` for Gaussian primes (witness
 //! `i·arg`, used to evaluate `atan` of rationals) are handled separately, so
 //! Machin-type identities reduce to exact integer relations.
 //!
@@ -77,14 +81,15 @@ pub enum GenKind {
     ExpOf(Frac),
     /// The positive n-th root of a positive S (uncertified); R^n reduces to S.
     RootOf(u32, Frac),
-    /// tan(θ/(2n)) for an angle θ registered in the angle table.  Certified
-    /// (witness iθ).  When the angle is subdivided further, older generators
-    /// are rewritten in terms of the newest one by `simplify`.
+    /// tan(s·θ/2) for an angle θ registered in the angle table and a positive
+    /// rational scale `s`.  Certified (witness i·s·θ).  When the angle needs a
+    /// finer scale, older generators are rewritten in terms of the newest one
+    /// by `simplify`.
     Tan {
         /// Index of the angle θ in the angle table.
         angle: usize,
-        /// Subdivision: the generator is `tan(θ/(2n))`.
-        n: u32,
+        /// Scale: the generator is `tan(s·θ/2)`.
+        s: BigRational,
     },
     /// arg(c + d·i) for a Gaussian prime c + d·i, c > d > 0 (certified; witness i·arg).
     GaussArg(BigInt, BigInt),
@@ -103,8 +108,24 @@ pub enum GenKind {
 
 struct Angle {
     theta: Poly,
-    n: u32,
+    /// Current scale: every multiple `q·θ` used so far has `q/s` an integer.
+    s: BigRational,
     g_id: GenId,
+}
+
+/// Largest factor by which an angle's scale may be refined at once (the old
+/// generator is rewritten as a polynomial of this degree in the new one).
+const MAX_ANGLE_REFINE: u64 = 24;
+/// Largest multiple `|q/s|` of an angle's generator angle expanded exactly
+/// (a polynomial of degree `2·|q/s|`).
+const MAX_ANGLE_MULTIPLE: u64 = 48;
+
+/// Greatest common divisor of two positive rationals (the largest rational
+/// of which both are integer multiples).
+fn rat_gcd(a: &BigRational, b: &BigRational) -> BigRational {
+    use num_integer::Integer;
+    let num = (a.numer() * b.denom()).gcd(&(b.numer() * a.denom()));
+    BigRational::new(num, a.denom() * b.denom())
 }
 
 /// A registered generator.
@@ -121,7 +142,7 @@ pub struct GenInfo {
     pub positive: bool,
 }
 
-type Key = (Monomial, BigInt); // (monomial, d): coefficient of monomial * sqrt(d)
+type Key = (Monomial, Rad); // coordinate: monomial × radical
 
 #[derive(Default)]
 struct Registry {
@@ -131,6 +152,8 @@ struct Registry {
     angles: Vec<Angle>,
     /// angle index for each coordinate key
     angle_keys: BTreeMap<Key, usize>,
+    /// uncertified auxiliary angles per key, for multiples beyond the caps
+    aux_angles: BTreeMap<Key, Vec<usize>>,
 }
 
 fn reg() -> &'static Mutex<Registry> {
@@ -184,8 +207,40 @@ impl Registry {
         }
         self.push(GenKind::Pi, CR::pi(), true, true)
     }
-    fn tan_cr(&self, theta: &Poly, n: u32) -> CR {
-        let half = self.poly_cr(theta).mul(&CR::from_rational(BigRational::new(1.into(), (2 * i64::from(n)).into())));
+    /// Register a new angle table entry for `theta` with scale `|q|`.
+    fn new_angle(&mut self, theta: Poly, q: &BigRational, certified: bool) -> usize {
+        let s = q.abs();
+        let idx = self.angles.len();
+        let cr = self.tan_cr(&theta, &s);
+        let g_id = self.push(GenKind::Tan { angle: idx, s: s.clone() }, cr, certified, false);
+        self.angles.push(Angle { theta, s, g_id });
+        idx
+    }
+
+    /// The generator of angle `a` and the integer `m` with `q·θ = m·s·θ`,
+    /// refining the angle's scale if needed; `None` (and no change) if that
+    /// exceeds `MAX_ANGLE_REFINE` or `MAX_ANGLE_MULTIPLE`.
+    fn angle_multiple(&mut self, a: usize, q: &BigRational) -> Option<(GenId, i64)> {
+        let s_old = self.angles[a].s.clone();
+        let s_new = if (q / &s_old).is_integer() { s_old.clone() } else { rat_gcd(&s_old, &q.abs()) };
+        let refine = (&s_old / &s_new).to_integer();
+        let m = (q / &s_new).to_integer();
+        if refine > BigInt::from(MAX_ANGLE_REFINE) || m.magnitude() > &num_bigint::BigUint::from(MAX_ANGLE_MULTIPLE) {
+            return None;
+        }
+        if s_new != s_old {
+            let theta = self.angles[a].theta.clone();
+            let certified = self.gens[self.angles[a].g_id as usize].certified;
+            let cr = self.tan_cr(&theta, &s_new);
+            let g_id = self.push(GenKind::Tan { angle: a, s: s_new.clone() }, cr, certified, false);
+            self.angles[a].s = s_new;
+            self.angles[a].g_id = g_id;
+        }
+        Some((self.angles[a].g_id, m.to_i64()?))
+    }
+
+    fn tan_cr(&self, theta: &Poly, s: &BigRational) -> CR {
+        let half = self.poly_cr(theta).mul(&CR::from_rational(s / BigRational::from_integer(2.into())));
         half.sin().mul(&half.cos().inv())
     }
     fn poly_cr(&self, p: &Poly) -> CR {
@@ -289,22 +344,150 @@ pub fn opaque(name: &str, extra: i64, arg: &Frac, cr: CR) -> GenId {
 // ---------------------------------------------------------------------------
 // coordinates of a witness
 
-fn sqrt_alg(d: &BigInt) -> Alg {
-    if d.is_one() {
-        return Alg::one();
-    }
-    Alg::Rat(BigRational::from_integer(d.clone())).nth_root(2).unwrap()
+/// A positive real radical `Π p_i^(e_i)` over distinct primes `p_i` (in
+/// increasing order) with exponents `0 < e_i < 1`; empty for 1.
+///
+/// By Besicovitch's theorem, distinct radicals of this form are linearly
+/// independent over `Q`, so they can serve as coordinate keys.
+type Rad = Vec<(BigInt, BigRational)>;
+
+/// Largest degree of an algebraic coefficient expanded over radicals.
+const MAX_RAD_DEGREE: usize = 12;
+/// Largest number of candidate radicals tried in one expansion.
+const MAX_RAD_CANDIDATES: usize = 40;
+
+fn rad_alg(rad: &Rad) -> Alg {
+    rad.iter().fold(Alg::one(), |acc, (p, e)| {
+        acc.mul(&Alg::Rat(BigRational::from_integer(p.clone())).pow_rational(e).expect("positive base, small exponent"))
+    })
 }
 
-/// Write an algebraic number as `sum q_i * sqrt(d_i)` (`d_i` squarefree, d = 1
-/// for the rational part).  Supports rationals and quadratic irrationals.
-fn alg_coord(c: &Alg) -> Option<Vec<(BigInt, BigRational)>> {
+fn rad_cr(rad: &Rad) -> CR {
+    rad.iter().fold(CR::from_int(1), |acc, (p, e)| acc.mul(&CR::from_int(p.clone()).pow_rational(e)))
+}
+
+/// The radical `√d` for squarefree `d > 0`; `None` if `d` cannot be factored.
+fn sqrt_rad(d: &BigInt) -> Option<Rad> {
+    if d.is_one() {
+        return Some(vec![]);
+    }
+    let (fs, complete) = ntheory::factor(d);
+    if !complete {
+        return None;
+    }
+    Some(fs.into_keys().map(|p| (p, BigRational::new(1.into(), 2.into()))).collect())
+}
+
+/// Expand an irrational algebraic number over radicals: candidates are the
+/// radicals with exponents in `(1/D)·Z` over the primes dividing the
+/// discriminant of its minimal polynomial (degree `D`); any radical in `Q(c)`
+/// is of that form, because a prime with a root in `Q(c)` ramifies there.
+/// A relation is found numerically (LLL) and then **verified exactly**, so a
+/// returned expansion is always correct; `None` if none is found.
+fn rad_coord(c: &Alg) -> Option<Vec<(Rad, BigRational)>> {
+    let p = c.poly();
+    let deg = p.len() - 1;
+    if deg > MAX_RAD_DEGREE {
+        return None;
+    }
+    if let Some(out) = binomial_rad(&p, c) {
+        return Some(vec![out]);
+    }
+    let disc = crate::poly::resultant(&p, &crate::poly::derivative(&p));
+    let (fs, complete) = ntheory::factor(&disc.abs());
+    if !complete {
+        return None;
+    }
+    let primes: Vec<BigInt> = fs.into_keys().collect();
+    let count = u32::try_from(primes.len()).ok().and_then(|k| deg.checked_pow(k))?;
+    if count > MAX_RAD_CANDIDATES {
+        return None;
+    }
+    // all exponent vectors in {0, 1/D, ..., (D-1)/D}^r
+    let dd = i64::try_from(deg).ok()?;
+    let mut cands: Vec<Rad> = vec![vec![]];
+    for prime in &primes {
+        let mut next = Vec::with_capacity(cands.len() * deg);
+        for r in &cands {
+            for k in 0..dd {
+                let mut r2 = r.clone();
+                if k > 0 {
+                    r2.push((prime.clone(), BigRational::new(k.into(), dd.into())));
+                }
+                next.push(r2);
+            }
+        }
+        cands = next;
+    }
+    // modest precision suffices: a spurious relation is rejected by the exact check
+    let bits = 64 + 16 * i64::try_from(cands.len() + 1).ok()?;
+    let mut vals = vec![c.cr().appr(-bits)];
+    vals.extend(cands.iter().map(|r| rad_cr(r).appr(-bits)));
+    let rel = crate::lll::integer_relation(&vals)?;
+    if rel[0].is_zero() {
+        return None;
+    }
+    let mut out = vec![];
+    let mut sum = Alg::zero();
+    for (r, k) in cands.into_iter().zip(&rel[1..]) {
+        if k.is_zero() {
+            continue;
+        }
+        let q = BigRational::new(-k.clone(), rel[0].clone());
+        sum = sum.add(&rad_alg(&r).mul(&Alg::Rat(q.clone())));
+        out.push((r, q));
+    }
+    sum.eq_exact(c).then_some(out)
+}
+
+/// A pure radical `c` with minimal polynomial `a·x^D - b`: `c = ±|b/a|^(1/D)`,
+/// written as a rational times a [`Rad`].  `None` for other polynomials, or if
+/// `b/a` cannot be factored.
+fn binomial_rad(p: &[BigInt], c: &Alg) -> Option<(Rad, BigRational)> {
+    let deg = p.len() - 1;
+    if deg < 2 || p[1..deg].iter().any(|x| !x.is_zero()) {
+        return None;
+    }
+    let r = BigRational::new(-p[0].clone(), p[deg].clone());
+    let dd = i64::try_from(deg).ok()?;
+    let mut exps: BTreeMap<BigInt, i64> = BTreeMap::new();
+    for (part, sign) in [(r.numer().abs(), 1), (r.denom().clone(), -1)] {
+        let (fs, complete) = ntheory::factor(&part);
+        if !complete {
+            return None;
+        }
+        for (prime, e) in fs {
+            *exps.entry(prime).or_default() += sign * i64::from(e);
+        }
+    }
+    let mut coef = BigRational::one();
+    let mut rad = vec![];
+    for (prime, k) in exps {
+        let e = BigRational::new(k.into(), dd.into());
+        let f = e.floor();
+        let frac = &e - &f;
+        let fi = i32::try_from(f.to_integer()).ok()?;
+        coef *= num_traits::pow::Pow::pow(BigRational::from_integer(prime.clone()), fi);
+        if !frac.is_zero() {
+            rad.push((prime, frac));
+        }
+    }
+    if c.signum() < 0 {
+        coef = -coef;
+    }
+    Some((rad, coef))
+}
+
+/// Write an algebraic number as `sum q_i * rad_i` over distinct radicals
+/// (see [`Rad`]; the empty radical is the rational part).  Quadratic
+/// irrationals are handled directly, other irrationals by [`rad_coord`].
+fn alg_coord(c: &Alg) -> Option<Vec<(Rad, BigRational)>> {
     match c {
-        Alg::Rat(r) => Some(vec![(BigInt::one(), r.clone())]),
+        Alg::Rat(r) => Some(vec![(vec![], r.clone())]),
         Alg::Irr(_) => {
             let p = c.poly();
             if p.len() != 3 {
-                return None;
+                return rad_coord(c);
             }
             // c = r + t, r = -b/(2a), t^2 rational
             let r = BigRational::new(-p[1].clone(), p[2].clone() * BigInt::from(2));
@@ -317,9 +500,9 @@ fn alg_coord(c: &Alg) -> Option<Vec<(BigInt, BigRational)>> {
             if t.signum() < 0 {
                 q = -q;
             }
-            let mut out = vec![(d, q)];
+            let mut out = vec![(sqrt_rad(&d)?, q)];
             if !r.is_zero() {
-                out.push((BigInt::one(), r));
+                out.push((vec![], r));
             }
             Some(out)
         }
@@ -329,8 +512,8 @@ fn alg_coord(c: &Alg) -> Option<Vec<(BigInt, BigRational)>> {
 fn coords(p: &Poly) -> Option<BTreeMap<Key, BigRational>> {
     let mut out = BTreeMap::new();
     for (m, c) in &p.terms {
-        for (d, q) in alg_coord(c)? {
-            out.insert((m.clone(), d), q);
+        for (rad, q) in alg_coord(c)? {
+            out.insert((m.clone(), rad), q);
         }
     }
     Some(out)
@@ -354,7 +537,7 @@ fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
     let mut r = lock();
     let mut out = vec![];
     for ((m, d), q) in v {
-        if d.is_one() && m.0.len() == 1 && m.0[0].1.is_one() {
+        if d.is_empty() && m.0.len() == 1 && m.0[0].1.is_one() {
             let g = m.0[0].0;
             let kind = r.gens[g as usize].kind.clone();
             if matches!(kind, GenKind::LogInt(_) | GenKind::LogGen(_) | GenKind::LogOf(_)) {
@@ -375,7 +558,7 @@ fn exp_reduce(x: &Frac) -> Option<Vec<(GenId, BigRational, GenKind)>> {
         let id = if let Some(id) = r.exps.get(&key) {
             *id
         } else {
-            let theta = Poly::term(key.0.clone(), sqrt_alg(&key.1));
+            let theta = Poly::term(key.0.clone(), rad_alg(&key.1));
             let certified = r.key_certifiable(&theta);
             let cr = r.poly_cr(&theta).exp();
             let id = r.push(GenKind::Exp(theta), cr, certified, true);
@@ -741,9 +924,9 @@ pub fn simplify(f: Frac) -> Frac {
         let r = lock();
         gens.iter()
             .filter_map(|g| match &r.gens[*g as usize].kind {
-                GenKind::Tan { angle, n } if r.angles[*angle].n != *n => {
+                GenKind::Tan { angle, s } if r.angles[*angle].s != *s => {
                     let a = &r.angles[*angle];
-                    let m = u64::from(a.n / n);
+                    let m = (s / &a.s).to_integer().to_u64().expect("scale refined by a bounded integer factor");
                     let (re, im) = one_plus_iv_pow(a.g_id, m);
                     Some((*g, im, re))
                 }
@@ -840,14 +1023,10 @@ enum Factor {
 fn trig_reduce(x: &Frac) -> Option<Vec<Factor>> {
     let p = x.as_poly()?;
     let v = coords(p)?;
-    // multiple-angle expansions have degree ~ numerator * denominator; keep them small
-    if v.values().any(|q| q.numer().bits() > 12 || q.denom().bits() > 7) {
-        return None;
-    }
     let mut r = lock();
     let mut out = vec![];
     for ((m, d), q) in v {
-        if d.is_one() && m.0.len() == 1 && m.0[0].1.is_one() {
+        if d.is_empty() && m.0.len() == 1 && m.0[0].1.is_one() {
             let g = m.0[0].0;
             match &r.gens[g as usize].kind {
                 GenKind::Pi => {
@@ -866,39 +1045,34 @@ fn trig_reduce(x: &Frac) -> Option<Vec<Factor>> {
             }
         }
         let key: Key = (m, d);
-        let a = if let Some(a) = r.angle_keys.get(&key) {
+        let main = if let Some(a) = r.angle_keys.get(&key) {
             *a
         } else {
-            let theta = Poly::term(key.0.clone(), sqrt_alg(&key.1));
+            let theta = Poly::term(key.0.clone(), rad_alg(&key.1));
             let certified = r.key_certifiable(&theta);
-            let idx = r.angles.len();
-            let cr = r.tan_cr(&theta, 1);
-            let g_id = r.push(GenKind::Tan { angle: idx, n: 1 }, cr, certified, false);
-            r.angles.push(Angle { theta, n: 1, g_id });
-            r.angle_keys.insert(key, idx);
-            idx
+            let a = r.new_angle(theta, &q, certified);
+            r.angle_keys.insert(key.clone(), a);
+            a
         };
-        // need n with n*q integer
-        let b = q.denom().to_u32()?;
-        let n = r.angles[a].n;
-        if !n.is_multiple_of(b) {
-            let n2 = num_integer::Integer::lcm(&n, &b);
-            if n2 > 64 {
-                return None;
+        let (g_id, m) = if let Some(gm) = r.angle_multiple(main, &q) {
+            gm
+        } else {
+            // Beyond the caps for the certified generator: use (or create) an
+            // auxiliary *uncertified* generator for this key.  Formal identities
+            // among multiples of its angle (sin² + cos² = 1, double angles)
+            // still hold; certification is lost for this value only.
+            let aux: Vec<usize> = r.aux_angles.get(&key).cloned().unwrap_or_default();
+            if let Some(gm) = aux.iter().find_map(|a| r.angle_multiple(*a, &q)) {
+                gm
+            } else {
+                let theta = r.angles[main].theta.clone();
+                let a = r.new_angle(theta, &q, false);
+                r.aux_angles.entry(key).or_default().push(a);
+                r.angle_multiple(a, &q)?
             }
-            let theta = r.angles[a].theta.clone();
-            let certified = r.gens[r.angles[a].g_id as usize].certified;
-            let cr = r.tan_cr(&theta, n2);
-            let g_id = r.push(GenKind::Tan { angle: a, n: n2 }, cr, certified, false);
-            r.angles[a].n = n2;
-            r.angles[a].g_id = g_id;
-        }
-        let n = r.angles[a].n;
-        let kk = (&q * BigRational::from_integer(BigInt::from(2 * i64::from(n)))).to_integer().to_i64()?;
-        if kk.unsigned_abs() > 512 {
-            return None;
-        }
-        out.push(Factor::Tan { g_id: r.angles[a].g_id, k: kk });
+        };
+        // e^{iqθ} = e^{i·m·sθ} = ((1 + iv)/(1 - iv))^m with v = tan(sθ/2)
+        out.push(Factor::Tan { g_id, k: 2 * m });
     }
     drop(r);
     Some(out)
@@ -1096,10 +1270,16 @@ impl GenInfo {
                     format!("root{n}({x})")
                 }
             }
-            GenKind::Tan { angle, n } => {
+            GenKind::Tan { angle, s } => {
                 let theta = lock().angles[*angle].theta.clone();
+                let half = s / BigRational::from_integer(2.into());
                 let wrap = if theta.terms.len() > 1 { format!("({theta})") } else { format!("{theta}") };
-                format!("tan({wrap}/{})", 2 * n)
+                match (half.numer().is_one(), wrap.as_str()) {
+                    (true, "1") => format!("tan(1/{})", half.denom()),
+                    (true, _) => format!("tan({wrap}/{})", half.denom()),
+                    (false, "1") => format!("tan({half})"),
+                    (false, _) => format!("tan({half}·{wrap})"),
+                }
             }
             GenKind::GaussArg(c, d) => format!("atan({d}/{c})"),
             GenKind::AtanOf(x) => format!("atan({x})"),
